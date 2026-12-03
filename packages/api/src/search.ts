@@ -9,7 +9,7 @@ export type SearchMode = "vector" | "keyword" | "hybrid";
 export const SEARCH_MODES: SearchMode[] = ["vector", "keyword", "hybrid"];
 
 /** Error codes in the API's error body `{error: {code, message}}` (spec §6). */
-export type ErrorCode = "invalid_request" | "mode_unavailable" | "not_found" | "internal";
+export type ErrorCode = "invalid_request" | "mode_unavailable" | "not_found" | "forbidden_host" | "internal";
 
 /** A problem with the request itself (not a crash); the status code and error code go back to the caller. */
 export class RequestError extends Error {

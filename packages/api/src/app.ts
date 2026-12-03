@@ -7,7 +7,17 @@ import { search, availableModes, defaultMode, RequestError, SEARCH_MODES, type E
 import { closeEs } from "./searchEs.js";
 import { askQuestion } from "./rag.js";
 import { milvus } from "./milvus.js";
-import { logEvent, logRequest, newRequestStore, runInRequest, scrub, toError, type RequestStore } from "./activity.js";
+import {
+  errorLine,
+  errorMessage,
+  logEvent,
+  logRequest,
+  newRequestStore,
+  runInRequest,
+  scrub,
+  toError,
+  type RequestStore,
+} from "./activity.js";
 
 const DEFAULT_K = 3;
 const modeSchema = { type: "string", enum: SEARCH_MODES };
@@ -56,6 +66,23 @@ const searchResponseSchema = {
 type HttpError = Error & { statusCode?: number; code?: string; validation?: unknown };
 
 /**
+ * Whether a request's Host header names this machine. Binding to 127.0.0.1 keeps other machines out, but not web
+ * pages open in the user's own browser: with DNS rebinding, a page on another site points its hostname at
+ * 127.0.0.1 and reads this API's replies (whole stories) as if they were its own. Its requests then carry that
+ * site's hostname in Host, so only loopback names are accepted. The port is not checked: the hostname is what the
+ * attack changes.
+ */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+export function hostAllowed(host: string | undefined): boolean {
+  if (!host) return false;
+  try {
+    return LOOPBACK_HOSTS.has(new URL(`http://${host}`).hostname); // URL parsing lowercases and handles [::1]:port
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Status and error code for a thrown error. A RequestError names its own. Fastify's own errors (validation
  * failures, malformed JSON, unsupported content type, body too large) carry a 4xx statusCode that is trusted.
  * Anything else is a server failure (500 internal), even if it carries a statusCode: the Elasticsearch client's
@@ -71,23 +98,26 @@ export function classifyError(err: HttpError): { status: number; code: ErrorCode
 }
 
 /**
+ * The reply to an error Fastify raised before routing, classified like any other error. The message is fixed per
+ * case and never Fastify's own, which quotes the URL (and so the query).
+ */
+export function frameworkErrorReply(err: HttpError): { status: number; body: { error: { code: ErrorCode; message: string } } } {
+  const { status, code } = classifyError(err);
+  const message = err.code === "FST_ERR_BAD_URL" ? "Malformed URL" : status >= 500 ? "Internal error" : "Invalid request";
+  return { status, body: { error: { code, message } } };
+}
+
+/**
  * An error as logged on the terminal: name, message, stack and up to three levels of `cause` (where connection
  * errors keep the host and errno), each scrubbed of the request's query or question text.
  */
 export function describeError(err: Error, secrets: string[]) {
-  // One line per error: "Name [CODE]: message", where CODE is a Node error code such as ECONNREFUSED. An
-  // AggregateError (one failed connection per address of a host) often has an empty message; its errors are listed.
-  const line = (e: Error): string => {
-    const code = (e as { code?: unknown }).code;
-    let text = `${e.name}${typeof code === "string" ? ` [${code}]` : ""}: ${e.message}`;
-    if (e instanceof AggregateError) text += ` (${e.errors.slice(0, 3).map((x) => line(toError(x))).join("; ")})`;
-    return text;
-  };
   const causes: string[] = [];
   for (let c: unknown = err.cause; c != null && causes.length < 3; c = c instanceof Error ? c.cause : undefined) {
-    causes.push(scrub(line(toError(c)), secrets));
+    causes.push(scrub(errorLine(toError(c)), secrets));
   }
-  return { name: err.name, message: scrub(err.message, secrets), stack: scrub(err.stack ?? "", secrets), causes };
+  // errorMessage lists an AggregateError's inner errors, whether it is the error itself or one of its causes.
+  return { name: err.name, message: scrub(errorMessage(err), secrets), stack: scrub(err.stack ?? "", secrets), causes };
 }
 
 /**
@@ -105,19 +135,18 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   const app = Fastify({
     logger,
     disableRequestLogging: true,
-    // Errors Fastify raises before routing, such as a malformed percent-escape in the path, skip the error handler,
-    // the not-found handler and every hook. This keeps them in the error contract and the activity log. The message
-    // never echoes the URL, which holds the query; the log line records only Fastify's error code.
+    // Errors Fastify raises before routing (a malformed percent-escape in the path, a parameter over maxParamLength,
+    // a failing route constraint) skip the error handler, the not-found handler and every hook. This keeps them in
+    // the error contract and the activity log, classified like any other error. Their messages quote the URL, which
+    // holds the query, so neither the reply nor the logs use them: only Fastify's error code is recorded.
     frameworkErrors: (err, req, reply) => {
-      const badUrl = err.code === "FST_ERR_BAD_URL";
-      const status = badUrl ? 400 : 500;
+      const { status, body } = frameworkErrorReply(err);
       const store = newRequestStore(req.id);
       store.error = Object.assign(new Error(err.code), { name: "FrameworkError" });
       logRequest(store, "(before routing)", status);
+      if (status >= 500) reply.log.error({ error: { name: "FrameworkError", code: err.code } }, "request failed");
       // (Fastify types this reply with route generics that reject a plain status; it is an ordinary reply.)
-      return (reply as FastifyReply)
-        .code(status)
-        .send({ error: badUrl ? { code: "invalid_request", message: "Malformed URL" } : { code: "internal", message: "Internal error" } });
+      return (reply as FastifyReply).code(status).send(body);
     },
   });
 
@@ -126,6 +155,8 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   const requests = new WeakMap<FastifyRequest, RequestStore>();
   app.addHook("onRequest", async (req) => {
     requests.set(req, newRequestStore(req.id));
+    // Refuse requests addressed to any other hostname (DNS rebinding; see hostAllowed), on every route.
+    if (!hostAllowed(req.headers.host)) throw new RequestError("Host not allowed: this API answers only on 127.0.0.1, localhost or [::1]", 403, "forbidden_host");
   });
   app.addHook("onError", async (req, _reply, err) => {
     const store = requests.get(req);

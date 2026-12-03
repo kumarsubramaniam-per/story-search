@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-// @ts-expect-error: plain JavaScript module shared with the browser page; it has no type declarations
-import { callApi, errorText, requestFor } from "./api.js";
+import { callApi, errorText, requestFor } from "./api.js"; // types from api.d.ts
 
 /** A fake fetch that answers every call with `status` and `body` (or a body that is not JSON). */
 const fakeFetch = (status: number, body: unknown) =>
@@ -32,8 +31,12 @@ describe("errorText", () => {
     expect(errorText(400, { error: { code: "mode_unavailable", message: "needs a setting" } })).toBe("Error 400: needs a setting");
   });
 
+  it("shows the top-level message of Fastify's own 503 during shutdown", () => {
+    expect(errorText(503, { error: "Service Unavailable", message: "Server is closing", statusCode: 503 })).toBe("Error 503: Server is closing");
+  });
+
   it("falls back to a generic message for any other body", () => {
-    for (const body of [{}, null, undefined, { error: "Bad Request" }, { error: { code: "internal" } }, { error: { message: 42 } }, { message: "old shape" }]) {
+    for (const body of [{}, null, undefined, "text", { error: "Bad Request" }, { error: { code: "internal" } }, { error: { message: 42 } }, { message: "" }]) {
       expect(errorText(500, body), JSON.stringify(body)).toBe("Error 500: request failed");
     }
   });

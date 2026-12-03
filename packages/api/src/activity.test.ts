@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addToRequest,
   createLogger,
+  errorLine,
+  errorMessage,
   logFilePath,
   logRequest,
   newRequestStore,
@@ -34,6 +36,12 @@ describe("scrub", () => {
     expect(scrub(`failed for ${secret}`, [secret])).toBe("failed for [text]");
   });
 
+  it("also replaces the trimmed secret and its form-encoded form", () => {
+    const secret = "  Sample Query ";
+    expect(scrub("backend said: q=Sample+Query&k=3", [secret])).toBe("backend said: q=[text]&k=3");
+    expect(scrub('no match for "Sample Query"', [secret])).toBe('no match for "[text]"');
+  });
+
   it("also replaces the secret as it appears in JSON and in a URL", () => {
     const secret = 'say "hi"\nnow & then';
     const inJson = `request failed: ${JSON.stringify({ q: secret })}`;
@@ -59,6 +67,33 @@ describe("toError", () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
     expect(toError(circular).message).toBe("Non-error thrown: [object Object]");
+  });
+
+  it("keeps the name, message, stack and code of an error-like object from another realm", async () => {
+    const vm = await import("node:vm");
+    const foreign = vm.runInNewContext('Object.assign(new TypeError("sample failure"), { code: "ESAMPLE" })');
+    expect(foreign instanceof Error).toBe(false); // a different realm's Error
+    const e = toError(foreign);
+    expect(e).toMatchObject({ name: "TypeError", message: "sample failure", code: "ESAMPLE" });
+    expect(e.stack).toBe(foreign.stack);
+  });
+});
+
+describe("errorMessage and errorLine", () => {
+  it("list an AggregateError's inner errors, after its message if it has one", () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED ::1:9200"), { code: "ECONNREFUSED" });
+    expect(errorMessage(new AggregateError([refused], ""))).toBe("(Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200)");
+    expect(errorMessage(new AggregateError([refused], "all failed"))).toBe("all failed (Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200)");
+    expect(errorMessage(new Error("plain"))).toBe("plain");
+    expect(errorLine(new TypeError("bad"))).toBe("TypeError: bad");
+  });
+
+  it("are used for the activity log's error message", () => {
+    const store = newRequestStore("r1");
+    store.error = new AggregateError([new Error("connect ECONNREFUSED 127.0.0.1:19530")], "");
+    logRequest(store, "/search", 500);
+    const rec = JSON.parse(fs.readFileSync(process.env.LOG_FILE!, "utf8").trim().split("\n").at(-1)!);
+    expect(rec.error).toEqual({ name: "AggregateError", message: "(Error: connect ECONNREFUSED 127.0.0.1:19530)" });
   });
 });
 

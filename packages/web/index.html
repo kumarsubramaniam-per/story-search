@@ -85,7 +85,9 @@
           <option>1</option><option selected>3</option><option>5</option><option>10</option>
         </select>
       </label>
-      <button id="submit" class="primary" type="submit">Find stories</button>
+      <!-- Disabled until the page's script (a module that first loads /api.js) is ready; a disabled default button
+           also stops Enter from submitting the form natively and reloading the page. -->
+      <button id="submit" class="primary" type="submit" disabled>Find stories</button>
     </div>
     <p id="mode-hint" class="hint"></p>
   </form>
@@ -274,6 +276,9 @@
       submitBtn.disabled = false;
     }
   });
+
+  // The script (and the /api.js it imports) is loaded and the submit handler is in place: allow submitting.
+  submitBtn.disabled = false;
 </script>
 </body>
 </html>

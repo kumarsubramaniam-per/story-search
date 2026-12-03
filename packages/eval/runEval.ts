@@ -8,6 +8,7 @@ import { askQuestion, type AskResult } from "../api/src/rag.js";
 import { search, SEARCH_MODES, type SearchMode } from "../api/src/search.js";
 import { closeEs, getEsUrl } from "../api/src/searchEs.js";
 import { milvus } from "../api/src/milvus.js";
+import { errorText } from "../web/api.js";
 
 // Usage: npm run eval -- [--mode vector|keyword|hybrid] [--compare] [--pool N] [--via direct|http] [--ask]
 //                        [--no-cache] [--api http://127.0.0.1:3000]
@@ -95,10 +96,9 @@ async function embedQuestions(qs: { question: string }[]): Promise<{ vectors: Ma
 
 // --- via http: ask the running server ----------------------------------------------------------------
 
-/** ": <code>: <message>" from the API's error body {error: {code, message}}, or "" if the body isn't one. */
-async function errorDetail(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
-  return body.error?.message ? `: ${body.error.code}: ${body.error.message}` : "";
+/** "/search: Error 400: <message>" for a failed reply, read the same way the web page reads it (web/api.js). */
+async function httpError(route: string, res: Response): Promise<Error> {
+  return new Error(`${route}: ${errorText(res.status, await res.json().catch(() => ({})))}`);
 }
 
 async function searchHttp(question: string): Promise<Hit[]> {
@@ -109,7 +109,7 @@ async function searchHttp(question: string): Promise<Hit[]> {
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
-  if (!res.ok) throw new Error(`/search returned ${res.status}${await errorDetail(res)}`);
+  if (!res.ok) throw await httpError("/search", res);
   return ((await res.json()) as { results: Hit[] }).results;
 }
 
@@ -124,7 +124,7 @@ async function askHttp(question: string): Promise<AskResult> {
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
-  if (!res.ok) throw new Error(`/ask returned ${res.status}${await errorDetail(res)}`);
+  if (!res.ok) throw await httpError("/ask", res);
   return (await res.json()) as AskResult;
 }
 

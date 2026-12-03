@@ -94,6 +94,16 @@ export function addToRequest(field: string, n: number): void {
 export function toError(thrown: unknown): Error {
   if (thrown instanceof Error) return thrown;
   if (typeof thrown === "string") return new Error(thrown);
+  // Error-like but not instanceof Error (an Error from another realm, such as a vm context): keep its name, message
+  // and stack, which JSON.stringify would drop because they are not enumerable.
+  const like = thrown as { name?: unknown; message?: unknown; stack?: unknown; code?: unknown } | null;
+  if (typeof like === "object" && like !== null && typeof like.message === "string") {
+    const err = new Error(like.message);
+    if (typeof like.name === "string") err.name = like.name;
+    if (typeof like.stack === "string") err.stack = like.stack;
+    if (typeof like.code === "string") Object.assign(err, { code: like.code });
+    return err;
+  }
   let text: string;
   try {
     text = JSON.stringify(thrown) ?? String(thrown);
@@ -103,10 +113,26 @@ export function toError(thrown: unknown): Error {
   return new Error(`Non-error thrown: ${text}`);
 }
 
-/** The secret percent-encoded as in a URL, or null if it can't be (encodeURIComponent throws on a lone surrogate). */
-function urlForm(secret: string): string | null {
+/**
+ * An error's message, with an AggregateError's inner errors listed (one failed connection per address of a host;
+ * its own message is often empty).
+ */
+export function errorMessage(e: Error): string {
+  if (!(e instanceof AggregateError)) return e.message;
+  const inner = `(${e.errors.slice(0, 3).map((x) => errorLine(toError(x))).join("; ")})`;
+  return e.message ? `${e.message} ${inner}` : inner;
+}
+
+/** One line for an error: "Name [CODE]: message", where CODE is a Node error code such as ECONNREFUSED. */
+export function errorLine(e: Error): string {
+  const code = (e as { code?: unknown }).code;
+  return `${e.name}${typeof code === "string" ? ` [${code}]` : ""}: ${errorMessage(e)}`;
+}
+
+/** Runs an encoder that might throw (encodeURIComponent throws on a lone surrogate); null if it does. */
+function tryForm(encode: () => string): string | null {
   try {
-    return encodeURIComponent(secret);
+    return encode();
   } catch {
     return null;
   }
@@ -114,14 +140,23 @@ function urlForm(secret: string): string | null {
 
 /**
  * Replaces every occurrence of every secret (such as the request's query text) in a message with "[text]".
- * Non-strings become strings. Each secret is also looked for as it appears inside JSON (quotes, backslashes and
- * newlines escaped) and inside a URL (percent-encoded), since errors often quote a request body or URL.
- * This guards the "no query text in logs" rule, so it must never throw and has no exceptions: a short query is
- * replaced everywhere too, even if that makes a stack trace harder to read.
+ * Non-strings become strings. Each secret, and its trimmed version, is also looked for in the forms errors quote
+ * it in: JSON-escaped (quotes, backslashes and newlines), percent-encoded (encodeURIComponent) and form-encoded
+ * (URLSearchParams, with "+" for spaces). Other forms, such as a backend's lowercased or analyzed text, are not
+ * recognized. This guards the "no query text in logs" rule, so it must never throw and has no exceptions: a short
+ * query is replaced everywhere too, even if that makes a stack trace harder to read.
  */
 export function scrub(message: unknown, secrets: string[]): string {
   let text = typeof message === "string" ? message : String(message ?? "");
-  const forms = secrets.flatMap((s) => (s ? [s, JSON.stringify(s).slice(1, -1), urlForm(s)] : []));
+  const forms = secrets
+    .flatMap((s) => [s, s.trim()])
+    .filter(Boolean)
+    .flatMap((s) => [
+      s,
+      JSON.stringify(s).slice(1, -1),
+      tryForm(() => encodeURIComponent(s)),
+      tryForm(() => new URLSearchParams([["q", s]]).toString().slice(2)),
+    ]);
   // Longest first, so an escaped form is replaced whole before a shorter raw form could split it.
   for (const form of [...new Set(forms)].sort((a, b) => (b?.length ?? 0) - (a?.length ?? 0))) {
     if (form) text = text.split(form).join("[text]");
@@ -140,7 +175,7 @@ export function logRequest(store: RequestStore, route: string, status: number): 
     ...store.fields,
   };
   if (store.error) {
-    record.error = { name: store.error.name, message: scrub(store.error.message, store.secrets).slice(0, 200) };
+    record.error = { name: store.error.name, message: scrub(errorMessage(store.error), store.secrets).slice(0, 200) };
   }
   logEvent("request", record);
 }

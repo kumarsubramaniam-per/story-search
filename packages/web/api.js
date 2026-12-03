@@ -17,9 +17,14 @@ export function requestFor(action, method, query, k) {
   return { url: `/search?q=${encodeURIComponent(query)}&k=${k}&mode=${method}&view=snippet` };
 }
 
-/** The message to show for a failed reply. Every API error has the body {error: {code, message}}. */
+/**
+ * The message to show for a failed reply. API errors have the body {error: {code, message}}; the one exception,
+ * Fastify's own 503 while the server shuts down, has {message} at the top level.
+ */
 export function errorText(status, body) {
-  const message = body && typeof body.error === "object" && body.error !== null ? body.error.message : undefined;
+  let message;
+  if (body && typeof body.error === "object" && body.error !== null) message = body.error.message;
+  else if (body) message = body.message;
   return `Error ${status}: ${typeof message === "string" && message ? message : "request failed"}`;
 }
 

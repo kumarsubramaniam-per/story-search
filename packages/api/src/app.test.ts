@@ -21,7 +21,7 @@ vi.mock("./searchEs.js", () => ({
   getEsUrl: () => process.env.ELASTICSEARCH_URL?.trim() || null,
 }));
 
-const { buildApp, classifyError, describeError } = await import("./app.js");
+const { buildApp, classifyError, describeError, frameworkErrorReply, hostAllowed } = await import("./app.js");
 const { RequestError } = await import("./search.js");
 
 const hit = (id: string): SearchHit => ({
@@ -235,8 +235,36 @@ describe("describeError", () => {
     const agg = Object.assign(new AggregateError([refused("::1:9200"), refused("127.0.0.1:9200")], ""), { code: "ECONNREFUSED" });
     const d = describeError(new Error("fetch failed", { cause: agg }), []);
     expect(d.causes).toEqual([
-      "AggregateError [ECONNREFUSED]:  (Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200; Error [ECONNREFUSED]: connect ECONNREFUSED 127.0.0.1:9200)",
+      "AggregateError [ECONNREFUSED]: (Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200; Error [ECONNREFUSED]: connect ECONNREFUSED 127.0.0.1:9200)",
     ]);
+  });
+
+  it("expands an AggregateError that is the error itself, not only a cause", () => {
+    const agg = new AggregateError([new Error("connect ECONNREFUSED ::1:9200")], "");
+    expect(describeError(agg, []).message).toBe("(Error: connect ECONNREFUSED ::1:9200)");
+  });
+});
+
+describe("hostAllowed (DNS rebinding guard)", () => {
+  it("accepts loopback hostnames on any port", () => {
+    for (const host of ["127.0.0.1:3000", "localhost:3000", "LOCALHOST:3000", "[::1]:3000", "127.0.0.1", "localhost"]) {
+      expect(hostAllowed(host), host).toBe(true);
+    }
+  });
+
+  it("refuses any other hostname, a missing Host and an unparseable one", () => {
+    for (const host of [undefined, "", "sample.example:3000", "127.0.0.1.sample.example:3000", "192.168.1.5:3000", "localhost.:3000", "local host", "[::1"]) {
+      expect(hostAllowed(host), String(host)).toBe(false);
+    }
+  });
+});
+
+describe("frameworkErrorReply", () => {
+  it("classifies Fastify's pre-routing errors and never uses their message, which quotes the URL", () => {
+    const fst = (code: string, statusCode: number) => Object.assign(new Error(`'/x?q=sample-query' ${code}`), { code, statusCode });
+    expect(frameworkErrorReply(fst("FST_ERR_BAD_URL", 400))).toEqual({ status: 400, body: { error: { code: "invalid_request", message: "Malformed URL" } } });
+    expect(frameworkErrorReply(fst("FST_ERR_MAX_PARAM_LENGTH", 414))).toEqual({ status: 414, body: { error: { code: "invalid_request", message: "Invalid request" } } });
+    expect(frameworkErrorReply(fst("FST_ERR_ASYNC_CONSTRAINT", 500))).toEqual({ status: 500, body: { error: { code: "internal", message: "Internal error" } } });
   });
 });
 
@@ -299,6 +327,27 @@ describe("error body on other routes", () => {
     const res = await app.inject("/no/such/route");
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: { code: "not_found", message: "Route not found" } });
+  });
+
+  it("refuses a request addressed to another hostname with 403 forbidden_host on every route, and logs it", async () => {
+    m.search.mockResolvedValue([hit("a")]);
+    m.askQuestion.mockResolvedValue(askResult());
+    const headers = { host: "sample.example:3000" };
+    for (const req of [
+      { url: "/search?q=x", headers },
+      { method: "POST" as const, url: "/ask", headers, payload: { question: "x" } },
+      { url: "/", headers },
+      { url: "/health", headers },
+    ]) {
+      const res = await app.inject(req);
+      expect(res.statusCode, req.url).toBe(403);
+      expect(res.json().error.code, req.url).toBe("forbidden_host");
+      expect(lastRequest(), req.url).toMatchObject({ status: 403, error: { name: "RequestError" } });
+    }
+    expect(m.search).not.toHaveBeenCalled();
+    expect(m.askQuestion).not.toHaveBeenCalled();
+    // The same request on a loopback name is answered.
+    expect((await app.inject({ url: "/search?q=x", headers: { host: "127.0.0.1:3000" } })).statusCode).toBe(200);
   });
 
   it("answers a malformed URL with the error contract and logs it, without echoing or logging the query", async () => {
