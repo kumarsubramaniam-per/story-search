@@ -50,6 +50,12 @@ describe("scrub", () => {
     expect(scrub(inUrl, [secret])).toBe("GET /search?q=[text]&k=3");
   });
 
+  it("replaces in one pass, so a short query never matches inside an earlier [text]", () => {
+    // The forms of "t " are "t ", "t%20", "t+" and "t"; form-by-form replacement turned [text] into [[text]ex[text]].
+    expect(scrub("Search for t failed", ["t "])).toBe("Search for [text]failed");
+    expect(scrub("text", ["t"])).toBe("[text]ex[text]"); // the message's own letters are still scrubbed
+  });
+
   it("accepts a non-string message", () => {
     expect(scrub(undefined, ["x"])).toBe("");
     expect(scrub(42, ["9"])).toBe("42");
@@ -69,6 +75,13 @@ describe("toError", () => {
     expect(toError(circular).message).toBe("Non-error thrown: [object Object]");
   });
 
+  it("never throws, even for a value that neither JSON.stringify nor String can print", () => {
+    const unprintable = Object.assign(Object.create(null), { n: 1n }); // BigInt breaks JSON; no prototype breaks String
+    expect(() => toError(unprintable)).not.toThrow();
+    expect(toError(unprintable).message).toBe("Non-error thrown: [unprintable value]");
+    expect(() => scrub(unprintable, ["x"])).not.toThrow();
+  });
+
   it("keeps the name, message, stack and code of an error-like object from another realm", async () => {
     const vm = await import("node:vm");
     const foreign = vm.runInNewContext('Object.assign(new TypeError("sample failure"), { code: "ESAMPLE" })');
@@ -86,6 +99,13 @@ describe("errorMessage and errorLine", () => {
     expect(errorMessage(new AggregateError([refused], "all failed"))).toBe("all failed (Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200)");
     expect(errorMessage(new Error("plain"))).toBe("plain");
     expect(errorLine(new TypeError("bad"))).toBe("TypeError: bad");
+  });
+
+  it("stop at a fixed depth for an AggregateError that contains itself", () => {
+    const loop = new AggregateError([], "loop");
+    loop.errors.push(loop);
+    expect(() => errorMessage(loop)).not.toThrow();
+    expect(errorMessage(loop)).toBe("loop (AggregateError: loop (AggregateError: loop (AggregateError: loop (…))))");
   });
 
   it("are used for the activity log's error message", () => {

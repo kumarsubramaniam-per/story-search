@@ -220,7 +220,7 @@ describe("askQuestion", () => {
   it("rejects an oversized prompt from several stories as a 400 invalid_request, before calling the chat API", async () => {
     searchMock.mockResolvedValue([hit("alpha", "word ".repeat(7_000)), hit("beta", "word ".repeat(7_000))]);
     const err = await askQuestion("q", 2).catch((e) => e);
-    expect(err.message).toMatch(/lower k/);
+    expect(err.message).toMatch(/; a lower k may help$/);
     expect(err).toMatchObject({ statusCode: 400, code: "invalid_request" });
     expect(chatCreate).not.toHaveBeenCalled();
   });

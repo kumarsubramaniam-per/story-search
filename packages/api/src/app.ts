@@ -1,5 +1,6 @@
 import "./env.js";
 import fs from "node:fs";
+import { STATUS_CODES } from "node:http";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { getMinScore } from "./searchMilvus.js";
@@ -107,6 +108,36 @@ export function frameworkErrorReply(err: HttpError): { status: number; body: { e
   return { status, body: { error: { code, message } } };
 }
 
+// Errors Node's HTTP parser raises before Fastify sees a request: headers over the size limit, a client too slow
+// to send its request, or bytes that are not HTTP. Each gets a 4xx in the error contract.
+const CLIENT_ERRORS: Record<string, { status: number; message: string }> = {
+  HPE_HEADER_OVERFLOW: { status: 431, message: "Request headers too large" },
+  ERR_HTTP_REQUEST_TIMEOUT: { status: 408, message: "Request timeout" },
+};
+type ClientSocket = { writable: boolean; end(data: string): void; destroy(): void };
+
+/**
+ * Fastify's clientErrorHandler: answers socket-level errors with the error contract and an activity line, written
+ * straight to the socket because there is no request or reply object yet. Only the error code is logged, never
+ * the error's message or raw packet, which hold the request line (and so the query). A connection the client
+ * already reset gets no reply.
+ */
+export function handleClientError(err: Error & { code?: string }, socket: ClientSocket): void {
+  if (err.code === "ECONNRESET" || !socket.writable) {
+    socket.destroy();
+    return;
+  }
+  const { status, message } = CLIENT_ERRORS[err.code ?? ""] ?? { status: 400, message: "Malformed request" };
+  const store = newRequestStore("(none)");
+  store.error = Object.assign(new Error(err.code ?? "unknown"), { name: "ClientError" });
+  logRequest(store, "(client error)", status);
+  const body = JSON.stringify({ error: { code: "invalid_request", message } });
+  socket.end(
+    `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nContent-Type: application/json; charset=utf-8\r\n` +
+      `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+  );
+}
+
 /**
  * An error as logged on the terminal: name, message, stack and up to three levels of `cause` (where connection
  * errors keep the host and errno), each scrubbed of the request's query or question text.
@@ -135,6 +166,7 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   const app = Fastify({
     logger,
     disableRequestLogging: true,
+    clientErrorHandler: handleClientError, // socket-level errors (oversized headers, timeouts, non-HTTP bytes)
     // Errors Fastify raises before routing (a malformed percent-escape in the path, a parameter over maxParamLength,
     // a failing route constraint) skip the error handler, the not-found handler and every hook. This keeps them in
     // the error contract and the activity log, classified like any other error. Their messages quote the URL, which

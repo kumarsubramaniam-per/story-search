@@ -21,7 +21,7 @@ vi.mock("./searchEs.js", () => ({
   getEsUrl: () => process.env.ELASTICSEARCH_URL?.trim() || null,
 }));
 
-const { buildApp, classifyError, describeError, frameworkErrorReply, hostAllowed } = await import("./app.js");
+const { buildApp, classifyError, describeError, frameworkErrorReply, handleClientError, hostAllowed } = await import("./app.js");
 const { RequestError } = await import("./search.js");
 
 const hit = (id: string): SearchHit => ({
@@ -259,6 +259,42 @@ describe("hostAllowed (DNS rebinding guard)", () => {
   });
 });
 
+describe("handleClientError", () => {
+  const fakeSocket = (writable = true) => ({ writable, end: vi.fn(), destroy: vi.fn() });
+  // Like Node's parser errors: the raw packet holds the request line, query included.
+  const parserError = (code: string) =>
+    Object.assign(new Error(`Parse Error: ${code}`), { code, rawPacket: Buffer.from("GET /search?q=a-very-private-sample-query HTTP/1.1") });
+
+  it("answers with the error contract, the right status and an activity line, without the query", () => {
+    for (const [code, status, message] of [
+      ["HPE_HEADER_OVERFLOW", 431, "Request headers too large"],
+      ["ERR_HTTP_REQUEST_TIMEOUT", 408, "Request timeout"],
+      ["HPE_INVALID_METHOD", 400, "Malformed request"],
+    ] as const) {
+      const socket = fakeSocket();
+      handleClientError(parserError(code), socket);
+      const raw: string = socket.end.mock.calls[0][0];
+      const [head, body] = raw.split("\r\n\r\n");
+      expect(head, code).toMatch(new RegExp(`^HTTP/1\\.1 ${status} `));
+      expect(head, code).toContain(`Content-Length: ${Buffer.byteLength(body)}`);
+      expect(JSON.parse(body), code).toEqual({ error: { code: "invalid_request", message } });
+      expect(lastRequest(), code).toMatchObject({ route: "(client error)", status, error: { name: "ClientError", message: code } });
+    }
+    expect(fs.readFileSync(process.env.LOG_FILE!, "utf8")).not.toContain("a-very-private-sample-query");
+  });
+
+  it("closes a connection the client already reset, or that can't be written to, without replying", () => {
+    for (const [err, socket] of [
+      [parserError("ECONNRESET"), fakeSocket()],
+      [parserError("HPE_INVALID_METHOD"), fakeSocket(false)],
+    ] as const) {
+      handleClientError(err, socket);
+      expect(socket.end).not.toHaveBeenCalled();
+      expect(socket.destroy).toHaveBeenCalledOnce();
+    }
+  });
+});
+
 describe("frameworkErrorReply", () => {
   it("classifies Fastify's pre-routing errors and never uses their message, which quotes the URL", () => {
     const fst = (code: string, statusCode: number) => Object.assign(new Error(`'/x?q=sample-query' ${code}`), { code, statusCode });
@@ -285,10 +321,10 @@ describe("error body on other routes", () => {
   });
 
   it("answers an oversized /ask prompt with 400 invalid_request", async () => {
-    m.askQuestion.mockRejectedValue(new RequestError("Prompt is 13000 tokens (ceiling 12000); lower k"));
+    m.askQuestion.mockRejectedValue(new RequestError("Prompt is 13000 tokens (ceiling 12000); a lower k may help"));
     const res = await app.inject({ method: "POST", url: "/ask", payload: { question: "x", k: 10 } });
     expect(res.statusCode).toBe(400);
-    expect(res.json().error).toEqual({ code: "invalid_request", message: "Prompt is 13000 tokens (ceiling 12000); lower k" });
+    expect(res.json().error).toEqual({ code: "invalid_request", message: "Prompt is 13000 tokens (ceiling 12000); a lower k may help" });
   });
 
   it("logs a server failure with its stack to the terminal, scrubbed of the query, and does not log 4xx", async () => {

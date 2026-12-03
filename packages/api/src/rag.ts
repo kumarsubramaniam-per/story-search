@@ -125,10 +125,11 @@ export async function askQuestion(
   const preCount = countTokens(messages);
   if (preCount > MAX_PROMPT_TOKENS) {
     const message = `Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS})`;
-    // "Lower k" is only advice if it can work: k=1 keeps just the top story, so check whether that story fits on
-    // its own. If it does, the caller can fix this: a 400. If it doesn't, no k helps and only the collection's
-    // owner can fix it: a server-side 500, logged on the terminal.
-    if (countTokens(buildMessages(hits.slice(0, 1), question)) <= MAX_PROMPT_TOKENS) throw new RequestError(`${message}; lower k`);
+    // If this search's top story fits on its own, a lower k is likely to help: a 400 the caller can act on. It is
+    // a hint, not a promise: in hybrid mode the candidate pool shrinks with k (poolSize), so a search with a lower
+    // k can rank a different story first. If the top story alone does not fit, no k helps here and only the
+    // collection's owner can fix it: a server-side 500, logged on the terminal.
+    if (countTokens(buildMessages(hits.slice(0, 1), question)) <= MAX_PROMPT_TOKENS) throw new RequestError(`${message}; a lower k may help`);
     throw new Error(`${message}; the top story alone is too long for one prompt`);
   }
 
