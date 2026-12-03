@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyRequest } from "fastify";
 import { getMinScore } from "./searchMilvus.js";
-import { search, availableModes, defaultMode, SEARCH_MODES, type SearchMode } from "./search.js";
+import { search, availableModes, defaultMode, RequestError, SEARCH_MODES, type ErrorCode, type SearchMode } from "./search.js";
 import { closeEs } from "./searchEs.js";
 import { askQuestion } from "./rag.js";
 import { milvus } from "./milvus.js";
@@ -11,6 +11,53 @@ import { logEvent, logRequest, newRequestStore, runInRequest, type RequestStore 
 
 const DEFAULT_K = 3;
 const modeSchema = { type: "string", enum: SEARCH_MODES };
+
+/**
+ * Version of the API contract in spec §6, reported by /health so clients outside this repo can check it.
+ * Adding a field keeps the version; removing, renaming or changing the meaning of one bumps it.
+ */
+export const API_VERSION = 1;
+
+// /search returns each story's full text by default (what an agent needs to answer from it);
+// view=snippet returns the first few hundred characters instead (what the web page shows).
+const SEARCH_VIEWS = ["full", "snippet"] as const;
+type SearchView = (typeof SEARCH_VIEWS)[number];
+
+// Response schema for /search. Besides documenting the contract, Fastify serializes the reply with it and drops
+// any field not listed here, so internal fields can't leak into the response by accident.
+const searchResponseSchema = {
+  200: {
+    type: "object",
+    properties: {
+      query: { type: "string" },
+      k: { type: "integer" },
+      mode: { type: "string" },
+      view: { type: "string" },
+      minScore: { type: ["number", "null"] },
+      results: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            chunk_id: { type: "string" },
+            story_id: { type: "string" },
+            title: { type: "string" },
+            text: { type: "string" }, // view=full only
+            snippet: { type: "string" }, // view=snippet only
+            score: { type: "number" },
+            ranks: { type: "object", properties: { vector: { type: "integer" }, keyword: { type: "integer" } } }, // hybrid only
+          },
+        },
+      },
+    },
+  },
+};
+
+/** The error code for a status when the error itself does not name one (validation failures, bad JSON...). */
+function codeForStatus(status: number): ErrorCode {
+  if (status === 404) return "not_found";
+  return status < 500 ? "invalid_request" : "internal";
+}
 
 /**
  * Builds the Fastify app (routes, hooks, activity logging) without listening, so tests can call it with
@@ -41,15 +88,24 @@ export function buildApp({ logger = true }: { logger?: boolean } = {}) {
     if (store) logRequest(store, req.routeOptions?.url ?? "(unmatched)", reply.statusCode);
   });
 
-  // The page reads `modes` to disable the search methods that aren't set up.
-  app.get("/health", async () => ({ ok: true, modes: availableModes(), defaultMode: fallbackMode }));
+  // Every error, on every route, has the same body: {error: {code, message}} (spec §6). Fastify calls this for
+  // thrown errors and for its own validation failures (err.validation is set, status 400).
+  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+    const status = err instanceof RequestError ? err.statusCode : (err.statusCode ?? 500);
+    const code = err instanceof RequestError ? err.code : codeForStatus(status);
+    return reply.code(status).send({ error: { code, message: err.message } });
+  });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: "not_found", message: "Route not found" } }));
+
+  // The page reads `modes` to disable the search methods that aren't set up; clients outside the repo check apiVersion.
+  app.get("/health", async () => ({ ok: true, apiVersion: API_VERSION, modes: availableModes(), defaultMode: fallbackMode }));
 
   // The web page (packages/web/index.html) is served from the same origin as the API, so no CORS is needed.
   // It is read on each request, so edits show up on refresh without restarting the server.
   const indexPath = fileURLToPath(new URL("../../web/index.html", import.meta.url));
   app.get("/", async (_req, reply) => reply.type("text/html; charset=utf-8").send(fs.readFileSync(indexPath, "utf8")));
 
-  // GET /search?q=...&k=3&mode=vector|keyword  ->  ranked stories with scores
+  // GET /search?q=...&k=3&mode=vector|keyword|hybrid&view=full|snippet  ->  ranked stories with scores
   app.get(
     "/search",
     {
@@ -62,21 +118,24 @@ export function buildApp({ logger = true }: { logger?: boolean } = {}) {
             q: { type: "string", minLength: 1, maxLength: 500 },
             k: { type: "integer", minimum: 1, maximum: 10, default: DEFAULT_K },
             mode: modeSchema,
+            view: { type: "string", enum: SEARCH_VIEWS, default: "full" },
           },
         },
+        response: searchResponseSchema,
       },
     },
-    async (req, reply) => {
-      const { q, k, mode = fallbackMode } = req.query as { q: string; k: number; mode?: SearchMode };
-      if (!q.trim()) return reply.code(400).send({ error: "q must not be blank" });
+    async (req) => {
+      const { q, k, view, mode = fallbackMode } = req.query as { q: string; k: number; view: SearchView; mode?: SearchMode };
+      if (!q.trim()) throw new RequestError("q must not be blank");
       const store = requests.get(req)!;
-      Object.assign(store.fields, { mode, k, query_chars: q.length });
+      Object.assign(store.fields, { mode, k, view, query_chars: q.length });
       store.secrets.push(q);
-      // The full story text stays server-side; the page only needs a snippet.
-      const results = (await runInRequest(store, () => search(q, k, mode))).map(({ text, ...hit }) => hit);
+      // Each hit carries both; keep the one the caller asked for.
+      const hits = await runInRequest(store, () => search(q, k, mode));
+      const results = hits.map(({ text, snippet, ...hit }) => (view === "snippet" ? { ...hit, snippet } : { ...hit, text }));
       store.fields.results = results.length;
       // MIN_SCORE is a cosine threshold: it applies to vector results, including the vector side of hybrid.
-      return { query: q, k, mode, minScore: mode === "keyword" ? null : getMinScore(), results };
+      return { query: q, k, mode, view, minScore: mode === "keyword" ? null : getMinScore(), results };
     },
   );
 
@@ -96,9 +155,9 @@ export function buildApp({ logger = true }: { logger?: boolean } = {}) {
         },
       },
     },
-    async (req, reply) => {
+    async (req) => {
       const { question, k, mode = fallbackMode } = req.body as { question: string; k: number; mode?: SearchMode };
-      if (!question.trim()) return reply.code(400).send({ error: "question must not be blank" });
+      if (!question.trim()) throw new RequestError("question must not be blank");
       const store = requests.get(req)!;
       Object.assign(store.fields, { mode, k, question_chars: question.length });
       store.secrets.push(question);

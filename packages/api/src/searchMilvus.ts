@@ -7,7 +7,7 @@ export type SearchHit = {
   story_id: string;
   title: string;
   snippet: string;
-  text: string; // full story text; used to build the RAG prompt, left out of /search responses
+  text: string; // full story text; used to build the RAG prompt, and returned by /search unless view=snippet
   score: number; // meaning depends on the mode: cosine similarity, BM25, or the RRF sum
   ranks?: { vector?: number; keyword?: number }; // hybrid only: the story's rank in each list it appeared in
 };

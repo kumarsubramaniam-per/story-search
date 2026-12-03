@@ -80,7 +80,7 @@ describe("GET /health", () => {
   it("reports which modes this setup can serve", async () => {
     const res = await app.inject("/health");
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, modes: { vector: true, keyword: false, hybrid: false }, defaultMode: "vector" });
+    expect(res.json()).toEqual({ ok: true, apiVersion: 1, modes: { vector: true, keyword: false, hybrid: false }, defaultMode: "vector" });
   });
 });
 
@@ -93,15 +93,45 @@ describe("GET /", () => {
 });
 
 describe("GET /search", () => {
-  it("returns hits without their full text, using the default k and mode", async () => {
+  it("returns hits with their full text and no snippet by default, using the default k and mode", async () => {
     m.search.mockResolvedValue([hit("a"), hit("b")]);
     const res = await app.inject("/search?q=sample%20query");
     expect(res.statusCode).toBe(200);
     expect(m.search).toHaveBeenCalledWith("sample query", 3, "vector");
     const body = res.json();
-    expect(body).toMatchObject({ query: "sample query", k: 3, mode: "vector", minScore: null });
-    expect(body.results.map((r: SearchHit) => r.story_id)).toEqual(["a", "b"]);
+    expect(body).toEqual({
+      query: "sample query",
+      k: 3,
+      mode: "vector",
+      view: "full",
+      minScore: null,
+      results: [
+        { chunk_id: "c-a", story_id: "a", title: "T a", text: "FULL TEXT a", score: 0.5 },
+        { chunk_id: "c-b", story_id: "b", title: "T b", text: "FULL TEXT b", score: 0.5 },
+      ],
+    });
+  });
+
+  it("returns snippets and no full text with view=snippet", async () => {
+    m.search.mockResolvedValue([hit("a")]);
+    const body = (await app.inject("/search?q=x&view=snippet")).json();
+    expect(body.view).toBe("snippet");
+    expect(body.results).toEqual([{ chunk_id: "c-a", story_id: "a", title: "T a", snippet: "snippet a", score: 0.5 }]);
     expect(JSON.stringify(body)).not.toContain("FULL TEXT");
+  });
+
+  it("keeps hybrid ranks in both views", async () => {
+    m.search.mockResolvedValue([{ ...hit("a"), score: 0.03, ranks: { vector: 2, keyword: 1 } }]);
+    for (const view of ["full", "snippet"]) {
+      const body = (await app.inject(`/search?q=x&view=${view}`)).json();
+      expect(body.results[0].ranks, view).toEqual({ vector: 2, keyword: 1 });
+    }
+  });
+
+  it("drops fields that are not in the response schema", async () => {
+    m.search.mockResolvedValue([{ ...hit("a"), embedding: [0.1, 0.2], content_hash: "abc" }]);
+    const body = (await app.inject("/search?q=x")).json();
+    expect(Object.keys(body.results[0]).sort()).toEqual(["chunk_id", "score", "story_id", "text", "title"]);
   });
 
   it("passes k and mode through, and reports a null minScore for keyword mode", async () => {
@@ -118,22 +148,50 @@ describe("GET /search", () => {
   });
 
   it("rejects a missing, blank, over-long or badly-typed request with 400, without searching", async () => {
-    for (const url of ["/search", "/search?q=", "/search?q=%20%20", `/search?q=${"a".repeat(501)}`, "/search?q=x&k=0", "/search?q=x&k=11", "/search?q=x&k=abc", "/search?q=x&mode=fuzzy"]) {
-      expect((await app.inject(url)).statusCode, url).toBe(400);
+    for (const url of ["/search", "/search?q=", "/search?q=%20%20", `/search?q=${"a".repeat(501)}`, "/search?q=x&k=0", "/search?q=x&k=11", "/search?q=x&k=abc", "/search?q=x&mode=fuzzy", "/search?q=x&view=short"]) {
+      const res = await app.inject(url);
+      expect(res.statusCode, url).toBe(400);
+      expect(res.json().error.code, url).toBe("invalid_request");
+      expect(typeof res.json().error.message, url).toBe("string");
     }
     expect(m.search).not.toHaveBeenCalled();
   });
 
-  it("answers a RequestError with its own status code", async () => {
-    m.search.mockRejectedValue(new RequestError("needs elasticsearch", 400));
+  it("answers a RequestError with its own status and error code", async () => {
+    m.search.mockRejectedValue(new RequestError("needs elasticsearch", 400, "mode_unavailable"));
     const res = await app.inject("/search?q=x");
     expect(res.statusCode).toBe(400);
-    expect(res.json().message).toBe("needs elasticsearch");
+    expect(res.json()).toEqual({ error: { code: "mode_unavailable", message: "needs elasticsearch" } });
   });
 
-  it("answers an unexpected failure with 500", async () => {
+  it("answers keyword mode without Elasticsearch with mode_unavailable", async () => {
+    // The real search(), not the mock: it checks ELASTICSEARCH_URL before searching.
+    const real = await vi.importActual<typeof import("./search.js")>("./search.js");
+    m.search.mockImplementation(real.search);
+    const res = await app.inject("/search?q=x&mode=keyword");
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe("mode_unavailable");
+  });
+
+  it("answers an unexpected failure with 500 and the internal error code", async () => {
     m.search.mockRejectedValue(new Error("milvus down"));
-    expect((await app.inject("/search?q=x")).statusCode).toBe(500);
+    const res = await app.inject("/search?q=x");
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: { code: "internal", message: "milvus down" } });
+  });
+});
+
+describe("error body on other routes", () => {
+  it("answers an unknown route with 404 not_found", async () => {
+    const res = await app.inject("/no/such/route");
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: { code: "not_found", message: "Route not found" } });
+  });
+
+  it("answers malformed JSON on /ask with 400 invalid_request", async () => {
+    const res = await app.inject({ method: "POST", url: "/ask", headers: { "content-type": "application/json" }, payload: "{not json" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe("invalid_request");
   });
 });
 
@@ -148,14 +206,19 @@ describe("POST /ask", () => {
 
   it("rejects bad bodies with 400, without calling the chat step", async () => {
     for (const payload of [{}, { question: "" }, { question: "   " }, { question: "x", k: 99 }, { question: "x", mode: "fuzzy" }, { question: "a".repeat(501) }]) {
-      expect((await app.inject({ method: "POST", url: "/ask", payload })).statusCode, JSON.stringify(payload).slice(0, 40)).toBe(400);
+      const res = await app.inject({ method: "POST", url: "/ask", payload });
+      const label = JSON.stringify(payload).slice(0, 40);
+      expect(res.statusCode, label).toBe(400);
+      expect(res.json().error.code, label).toBe("invalid_request");
     }
     expect(m.askQuestion).not.toHaveBeenCalled();
   });
 
-  it("answers a failure in the RAG step with 500", async () => {
+  it("answers a failure in the RAG step with 500 and the internal error code", async () => {
     m.askQuestion.mockRejectedValue(new Error("chat down"));
-    expect((await app.inject({ method: "POST", url: "/ask", payload: { question: "x" } })).statusCode).toBe(500);
+    const res = await app.inject({ method: "POST", url: "/ask", payload: { question: "x" } });
+    expect(res.statusCode).toBe(500);
+    expect(res.json().error.code).toBe("internal");
   });
 });
 
@@ -164,7 +227,7 @@ describe("activity log (spec §8): lengths, counts and timings only", () => {
     m.search.mockResolvedValue([hit("a")]);
     await app.inject("/search?q=a-very-private-sample-query&k=2");
     const rec = lastRequest();
-    expect(rec).toMatchObject({ route: "/search", status: 200, mode: "vector", k: 2, query_chars: 27, results: 1 });
+    expect(rec).toMatchObject({ route: "/search", status: 200, mode: "vector", k: 2, view: "full", query_chars: 27, results: 1 });
     const raw = fs.readFileSync(process.env.LOG_FILE!, "utf8");
     expect(raw).not.toContain("a-very-private-sample-query");
     expect(raw).not.toContain("snippet a");

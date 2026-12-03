@@ -197,12 +197,13 @@
     try {
       res = action === "ask"
         ? await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: query, k, mode: method }) })
-        : await fetch(`/search?q=${encodeURIComponent(query)}&k=${k}&mode=${method}`);
+        : await fetch(`/search?q=${encodeURIComponent(query)}&k=${k}&mode=${method}&view=snippet`); // the page shows snippets, not full text
     } catch {
       throw new Error("Could not reach the server. Is it running? (npm run api)");
     }
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Error ${res.status}: ${body.message || body.error || "request failed"}`);
+    // Every API error has the body {error: {code, message}}.
+    if (!res.ok) throw new Error(`Error ${res.status}: ${body.error?.message || "request failed"}`);
     return body;
   }
 

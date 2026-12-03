@@ -98,7 +98,8 @@ async function embedQuestions(qs: { question: string }[]): Promise<{ vectors: Ma
 async function searchHttp(question: string): Promise<Hit[]> {
   let res: Response;
   try {
-    res = await fetch(`${apiUrl}/search?q=${encodeURIComponent(question)}&k=${TOP_K}&mode=${mode}`);
+    // The eval only compares story ids and scores, so it asks for snippets rather than full text.
+    res = await fetch(`${apiUrl}/search?q=${encodeURIComponent(question)}&k=${TOP_K}&mode=${mode}&view=snippet`);
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
