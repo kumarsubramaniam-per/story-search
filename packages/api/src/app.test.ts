@@ -21,7 +21,7 @@ vi.mock("./searchEs.js", () => ({
   getEsUrl: () => process.env.ELASTICSEARCH_URL?.trim() || null,
 }));
 
-const { buildApp, classifyError } = await import("./app.js");
+const { buildApp, classifyError, describeError } = await import("./app.js");
 const { RequestError } = await import("./search.js");
 
 const hit = (id: string): SearchHit => ({
@@ -199,6 +199,27 @@ describe("classifyError", () => {
     // A Fastify error code with a non-4xx status is still a server failure.
     expect(classifyError(Object.assign(new Error("x"), { statusCode: 500, code: "FST_ERR_SOMETHING" }))).toEqual({ status: 500, code: "internal" });
   });
+
+  it("treats a failure after the client disconnected as the client's, not a server fault", () => {
+    const aborted = Object.assign(new Error("aborted"), { statusCode: 400, code: "ECONNRESET" });
+    expect(classifyError(aborted, true)).toEqual({ status: 400, code: "invalid_request" });
+    expect(classifyError(aborted, false)).toEqual({ status: 500, code: "internal" });
+  });
+});
+
+describe("describeError", () => {
+  it("keeps the error's name and up to three causes, all scrubbed", () => {
+    const root = new TypeError("connect ECONNREFUSED 127.0.0.1:9200 for sample-query");
+    const err = new Error("Connection error.", { cause: new Error("fetch failed", { cause: root }) });
+    const d = describeError(err, ["sample-query"]);
+    expect(d.name).toBe("Error");
+    expect(d.message).toBe("Connection error.");
+    expect(d.causes).toEqual(["Error: fetch failed", "TypeError: connect ECONNREFUSED 127.0.0.1:9200 for [text]"]);
+    let deep: Error = new Error("level 0");
+    for (let i = 1; i <= 5; i++) deep = new Error(`level ${i}`, { cause: deep });
+    expect(describeError(deep, []).causes).toHaveLength(3);
+    expect(describeError(new Error("x", { cause: "plain cause" }), []).causes).toEqual(["Error: plain cause"]);
+  });
 });
 
 describe("error body on other routes", () => {
@@ -234,9 +255,26 @@ describe("error body on other routes", () => {
     await logged.close();
     const errors = lines.map((l) => JSON.parse(l)).filter((l) => l.level >= 50);
     expect(errors).toHaveLength(1);
-    expect(errors[0].err.message).toBe("lookup failed for [text]");
-    expect(errors[0].err.stack).toContain("app.test.ts");
+    expect(errors[0].error).toMatchObject({ name: "Error", message: "lookup failed for [text]" });
+    expect(errors[0].error.stack).toContain("app.test.ts");
     expect(lines.join("")).not.toContain("a-very-private-sample-query");
+  });
+
+  it("keeps the error body, the log line and the query's privacy when a backend rejects with a non-Error", async () => {
+    for (const thrown of ["a-very-private-sample-query unavailable", { code: 14, details: "unavailable" }, undefined]) {
+      const lines: string[] = [];
+      const stream = new Writable({ write: (chunk, _enc, done) => (lines.push(String(chunk)), done()) });
+      const logged = buildApp({ logger: { stream } });
+      m.search.mockRejectedValue(thrown);
+      const res = await logged.inject("/search?q=a-very-private-sample-query");
+      await logged.close();
+      const label = JSON.stringify(thrown) ?? "undefined";
+      expect(res.statusCode, label).toBe(500);
+      expect(res.json().error.code, label).toBe("internal");
+      expect(lastRequest(), label).toMatchObject({ route: "/search", status: 500 });
+      expect(lines.join(""), label).not.toContain("a-very-private-sample-query");
+      expect(fs.readFileSync(process.env.LOG_FILE!, "utf8"), label).not.toContain("a-very-private-sample-query");
+    }
   });
 
   it("answers an unknown route with 404 not_found", async () => {

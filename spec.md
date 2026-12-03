@@ -129,7 +129,7 @@ Expected spend is tiny (embedding the 17 first-test-set stories took 14,584 toke
 - `server_start` (available modes, default mode, whether `MIN_SCORE` is set, chat model) and `server_stop`
 - `ingest`, one per run, dry runs included: `dry_run`, `rebuild`, `files`, `stories`, `embedded`, `skipped`, `stale_deleted`, `es_indexed`, `es_stale_removed`, `embedding_tokens`, `ms`, and on failure `error` (the error name only)
 
-The log holds no query text, question text, story text, snippets, titles or answers: only lengths, counts, numbers and timings. Error messages have the request's own query or question text scrubbed out before they are written, and are cut to 200 characters. Tokens are logged, not dollars, because prices change; cost is tokens times the current price.
+The log holds no query text, question text, story text, snippets, titles or answers: only lengths, counts, numbers and timings. Error messages have the request's own query or question text scrubbed out before they are written, and are cut to 200 characters. A query or question shorter than four characters is scrubbed only where it stands alone as a word, so it cannot turn every matching letter of a message or stack trace into `[text]`. The same scrubbing applies to the stack and `cause` chain that a 500 logs on the terminal (§6); anything thrown that is not an `Error` is wrapped into one first, so the error body and the log line keep their shape. Tokens are logged, not dollars, because prices change; cost is tokens times the current price.
 
 ## 9. Milestones
 1. Monorepo setup, environment, Milvus Standalone in Docker — **done**

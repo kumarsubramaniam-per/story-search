@@ -7,7 +7,7 @@ import { search, availableModes, defaultMode, RequestError, SEARCH_MODES, type E
 import { closeEs } from "./searchEs.js";
 import { askQuestion } from "./rag.js";
 import { milvus } from "./milvus.js";
-import { logEvent, logRequest, newRequestStore, runInRequest, scrub, type RequestStore } from "./activity.js";
+import { logEvent, logRequest, newRequestStore, runInRequest, scrub, toError, type RequestStore } from "./activity.js";
 
 const DEFAULT_K = 3;
 const modeSchema = { type: "string", enum: SEARCH_MODES };
@@ -60,13 +60,28 @@ type HttpError = Error & { statusCode?: number; code?: string; validation?: unkn
  * failures, malformed JSON, unsupported content type, body too large) carry a 4xx statusCode that is trusted.
  * Anything else is a server failure (500 internal), even if it carries a statusCode: the Elasticsearch client's
  * errors report Elasticsearch's own status (404 for a missing index), which says nothing about the request.
+ * A client that disconnected mid-request (`clientGone`) caused its own failure: 400, not a server fault.
  */
-export function classifyError(err: HttpError): { status: number; code: ErrorCode } {
+export function classifyError(err: HttpError, clientGone = false): { status: number; code: ErrorCode } {
   if (err instanceof RequestError) return { status: err.statusCode, code: err.code };
+  if (clientGone) return { status: 400, code: "invalid_request" };
   const fromFastify = err.validation !== undefined || (typeof err.code === "string" && err.code.startsWith("FST_"));
   const status = err.statusCode;
   if (fromFastify && status !== undefined && status >= 400 && status < 500) return { status, code: "invalid_request" };
   return { status: 500, code: "internal" };
+}
+
+/**
+ * An error as logged on the terminal: name, message, stack and up to three levels of `cause` (where connection
+ * errors keep the host and errno), each scrubbed of the request's query or question text.
+ */
+export function describeError(err: Error, secrets: string[]) {
+  const causes: string[] = [];
+  for (let c: unknown = err.cause; c !== undefined && causes.length < 3; c = c instanceof Error ? c.cause : undefined) {
+    const e = toError(c);
+    causes.push(scrub(`${e.name}: ${e.message}`, secrets));
+  }
+  return { name: err.name, message: scrub(err.message, secrets), stack: scrub(err.stack ?? "", secrets), causes };
 }
 
 /**
@@ -91,7 +106,7 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   });
   app.addHook("onError", async (req, _reply, err) => {
     const store = requests.get(req);
-    if (store) store.error = err;
+    if (store) store.error = toError(err);
   });
   app.addHook("onResponse", async (req, reply) => {
     const store = requests.get(req);
@@ -100,14 +115,15 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
 
   // Every error, on every route, has the same body: {error: {code, message}} (spec §6). Fastify calls this for
   // thrown errors and for its own errors (validation, malformed JSON...).
-  app.setErrorHandler((err: HttpError, req, reply) => {
-    const { status, code } = classifyError(err);
+  app.setErrorHandler((thrown: unknown, req, reply) => {
+    const err: HttpError = toError(thrown); // a backend may reject with a string or a plain object
+    const { status, code } = classifyError(err, req.raw.readableAborted);
     if (status >= 500) {
       // Replacing Fastify's default handler also replaced its error logging, so log server failures here, with
       // the stack. Only the error is logged, never the request (its URL holds the query), and the message and
-      // stack are scrubbed of the query or question text, as in the activity log.
-      const secrets = requests.get(req)?.secrets ?? [];
-      reply.log.error({ err: { type: err.name, message: scrub(err.message, secrets), stack: scrub(err.stack ?? "", secrets) } }, "request failed");
+      // stack are scrubbed of the query or question text, as in the activity log. The key is `error`, not `err`:
+      // pino's serializer for `err` would overwrite the error's name.
+      reply.log.error({ error: describeError(err, requests.get(req)?.secrets ?? []) }, "request failed");
     }
     return reply.code(status).send({ error: { code, message: err.message } });
   });

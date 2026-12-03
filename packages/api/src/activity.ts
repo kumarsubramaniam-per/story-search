@@ -90,13 +90,37 @@ export function addToRequest(field: string, n: number): void {
   if (store) store.fields[field] = ((store.fields[field] as number | undefined) ?? 0) + n;
 }
 
-/** Writes the one line that describes a finished request. */
-/** Replaces every secret (such as the request's query text) in a message with "[text]". */
-export function scrub(message: string, secrets: string[]): string {
-  for (const secret of secrets) if (secret) message = message.split(secret).join("[text]");
-  return message;
+/** Turns anything thrown (a string, a plain object, undefined...) into an Error, so logging code can rely on one shape. */
+export function toError(thrown: unknown): Error {
+  if (thrown instanceof Error) return thrown;
+  if (typeof thrown === "string") return new Error(thrown);
+  let text: string;
+  try {
+    text = JSON.stringify(thrown) ?? String(thrown);
+  } catch {
+    text = String(thrown); // circular objects
+  }
+  return new Error(`Non-error thrown: ${text}`);
 }
 
+// Secrets shorter than this are replaced only where they stand alone, not inside longer words: scrubbing every "e"
+// out of a stack trace would leave nothing readable, and a one- to three-character query is replaced either way
+// wherever it appears as its own word.
+const SHORT_SECRET = 4;
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Replaces every secret (such as the request's query text) in a message with "[text]". Non-strings become strings. */
+export function scrub(message: unknown, secrets: string[]): string {
+  let text = typeof message === "string" ? message : String(message ?? "");
+  for (const secret of secrets) {
+    if (!secret) continue;
+    if (secret.length >= SHORT_SECRET) text = text.split(secret).join("[text]");
+    else text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(secret)}(?![\\p{L}\\p{N}])`, "gu"), "[text]");
+  }
+  return text;
+}
+
+/** Writes the one line that describes a finished request. */
 export function logRequest(store: RequestStore, route: string, status: number): void {
   const record: Record<string, unknown> = {
     id: store.id,

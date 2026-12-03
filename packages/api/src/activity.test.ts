@@ -11,6 +11,7 @@ import {
   runInRequest,
   scrub,
   timed,
+  toError,
 } from "./activity.js";
 
 describe("scrub", () => {
@@ -19,6 +20,30 @@ describe("scrub", () => {
       "a [text] and [text] again, [text]",
     );
     expect(scrub("nothing secret", [])).toBe("nothing secret");
+  });
+
+  it("replaces a short secret only where it stands alone, so a stack trace stays readable", () => {
+    expect(scrub("Error: no match for e at searchStories (e)", ["e"])).toBe("Error: no match for [text] at searchStories ([text])");
+    expect(scrub("ab ab-c cab ab.", ["ab"])).toBe("[text] [text]-c cab [text].");
+    expect(scrub("price (1+1) vs 1+1x", ["1+1"])).toBe("price ([text]) vs 1+1x"); // regex characters are escaped
+  });
+
+  it("accepts a non-string message", () => {
+    expect(scrub(undefined, ["x"])).toBe("");
+    expect(scrub(42, ["4"])).toBe("42");
+  });
+});
+
+describe("toError", () => {
+  it("keeps Errors and wraps anything else", () => {
+    const e = new TypeError("x");
+    expect(toError(e)).toBe(e);
+    expect(toError("plain").message).toBe("plain");
+    expect(toError({ code: 14 }).message).toBe('Non-error thrown: {"code":14}');
+    expect(toError(undefined).message).toBe("Non-error thrown: undefined");
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(toError(circular).message).toBe("Non-error thrown: [object Object]");
   });
 });
 
