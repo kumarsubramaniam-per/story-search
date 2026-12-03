@@ -9,8 +9,18 @@ import {
   logRequest,
   newRequestStore,
   runInRequest,
+  scrub,
   timed,
 } from "./activity.js";
+
+describe("scrub", () => {
+  it("replaces every occurrence of every secret and ignores empty ones", () => {
+    expect(scrub("a sample-query and sample-query again, sample-question", ["sample-query", "", "sample-question"])).toBe(
+      "a [text] and [text] again, [text]",
+    );
+    expect(scrub("nothing secret", [])).toBe("nothing secret");
+  });
+});
 
 let dir: string;
 beforeEach(() => {

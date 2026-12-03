@@ -1,7 +1,7 @@
 import "./env.js";
 import OpenAI from "openai";
 import { getEncoding } from "js-tiktoken";
-import { search, defaultMode, type SearchMode } from "./search.js";
+import { search, defaultMode, RequestError, type SearchMode } from "./search.js";
 import { timed } from "./activity.js";
 
 // Guardrails (spec §8): reject before spending, and cap what the model may spend.
@@ -117,7 +117,8 @@ export async function askQuestion(
 
   // Pre-count and reject oversized prompts before sending anything (~4 tokens of overhead per message).
   const preCount = messages.reduce((n, m) => n + encoder.encode(m.content).length + 4, 3);
-  if (preCount > MAX_PROMPT_TOKENS) throw new Error(`Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS}); lower k`);
+  // The caller can fix this by lowering k, so it is a 400 invalid_request, not a server failure.
+  if (preCount > MAX_PROMPT_TOKENS) throw new RequestError(`Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS}); lower k`);
 
   const res = await timed("chat", () =>
     openai.chat.completions.create({

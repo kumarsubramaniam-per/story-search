@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { Writable } from "node:stream";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { SearchHit } from "./searchMilvus.js";
 
@@ -20,7 +21,7 @@ vi.mock("./searchEs.js", () => ({
   getEsUrl: () => process.env.ELASTICSEARCH_URL?.trim() || null,
 }));
 
-const { buildApp } = await import("./app.js");
+const { buildApp, classifyError } = await import("./app.js");
 const { RequestError } = await import("./search.js");
 
 const hit = (id: string): SearchHit => ({
@@ -181,7 +182,63 @@ describe("GET /search", () => {
   });
 });
 
+describe("classifyError", () => {
+  it("trusts a RequestError's own status and code", () => {
+    expect(classifyError(new RequestError("x", 400, "mode_unavailable"))).toEqual({ status: 400, code: "mode_unavailable" });
+  });
+
+  it("trusts a 4xx status on Fastify's own errors", () => {
+    expect(classifyError(Object.assign(new Error("x"), { statusCode: 400, validation: [] }))).toEqual({ status: 400, code: "invalid_request" });
+    expect(classifyError(Object.assign(new Error("x"), { statusCode: 415, code: "FST_ERR_CTP_INVALID_MEDIA_TYPE" }))).toEqual({ status: 415, code: "invalid_request" });
+  });
+
+  it("treats any other error as a 500, whatever statusCode it carries", () => {
+    for (const statusCode of [undefined, 200, 302, 404, 429, 503]) {
+      expect(classifyError(Object.assign(new Error("x"), { statusCode })), String(statusCode)).toEqual({ status: 500, code: "internal" });
+    }
+    // A Fastify error code with a non-4xx status is still a server failure.
+    expect(classifyError(Object.assign(new Error("x"), { statusCode: 500, code: "FST_ERR_SOMETHING" }))).toEqual({ status: 500, code: "internal" });
+  });
+});
+
 describe("error body on other routes", () => {
+  it("answers a search-backend error that carries its own 404 with 500 internal, not not_found", async () => {
+    // Like the Elasticsearch client's error for a missing index: statusCode is Elasticsearch's, not ours.
+    m.search.mockRejectedValue(Object.assign(new Error("index_not_found_exception"), { statusCode: 404 }));
+    const res = await app.inject("/search?q=x&mode=vector");
+    expect(res.statusCode).toBe(500);
+    expect(res.json().error.code).toBe("internal");
+  });
+
+  it("answers an unsupported content type on /ask with 415 invalid_request", async () => {
+    // Fastify parses JSON and text/plain bodies; it has no parser for XML.
+    const res = await app.inject({ method: "POST", url: "/ask", headers: { "content-type": "application/xml" }, payload: "<q/>" });
+    expect(res.statusCode).toBe(415);
+    expect(res.json().error.code).toBe("invalid_request");
+  });
+
+  it("answers an oversized /ask prompt with 400 invalid_request", async () => {
+    m.askQuestion.mockRejectedValue(new RequestError("Prompt is 13000 tokens (ceiling 12000); lower k"));
+    const res = await app.inject({ method: "POST", url: "/ask", payload: { question: "x", k: 10 } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toEqual({ code: "invalid_request", message: "Prompt is 13000 tokens (ceiling 12000); lower k" });
+  });
+
+  it("logs a server failure with its stack to the terminal, scrubbed of the query, and does not log 4xx", async () => {
+    const lines: string[] = [];
+    const stream = new Writable({ write: (chunk, _enc, done) => (lines.push(String(chunk)), done()) });
+    const logged = buildApp({ logger: { stream } });
+    m.search.mockRejectedValue(new Error("lookup failed for a-very-private-sample-query"));
+    await logged.inject("/search?q=a-very-private-sample-query");
+    await logged.inject("/search?q=");
+    await logged.close();
+    const errors = lines.map((l) => JSON.parse(l)).filter((l) => l.level >= 50);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].err.message).toBe("lookup failed for [text]");
+    expect(errors[0].err.stack).toContain("app.test.ts");
+    expect(lines.join("")).not.toContain("a-very-private-sample-query");
+  });
+
   it("answers an unknown route with 404 not_found", async () => {
     const res = await app.inject("/no/such/route");
     expect(res.statusCode).toBe(404);

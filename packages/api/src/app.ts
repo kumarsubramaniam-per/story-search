@@ -7,7 +7,7 @@ import { search, availableModes, defaultMode, RequestError, SEARCH_MODES, type E
 import { closeEs } from "./searchEs.js";
 import { askQuestion } from "./rag.js";
 import { milvus } from "./milvus.js";
-import { logEvent, logRequest, newRequestStore, runInRequest, type RequestStore } from "./activity.js";
+import { logEvent, logRequest, newRequestStore, runInRequest, scrub, type RequestStore } from "./activity.js";
 
 const DEFAULT_K = 3;
 const modeSchema = { type: "string", enum: SEARCH_MODES };
@@ -53,17 +53,27 @@ const searchResponseSchema = {
   },
 };
 
-/** The error code for a status when the error itself does not name one (validation failures, bad JSON...). */
-function codeForStatus(status: number): ErrorCode {
-  if (status === 404) return "not_found";
-  return status < 500 ? "invalid_request" : "internal";
+type HttpError = Error & { statusCode?: number; code?: string; validation?: unknown };
+
+/**
+ * Status and error code for a thrown error. A RequestError names its own. Fastify's own errors (validation
+ * failures, malformed JSON, unsupported content type, body too large) carry a 4xx statusCode that is trusted.
+ * Anything else is a server failure (500 internal), even if it carries a statusCode: the Elasticsearch client's
+ * errors report Elasticsearch's own status (404 for a missing index), which says nothing about the request.
+ */
+export function classifyError(err: HttpError): { status: number; code: ErrorCode } {
+  if (err instanceof RequestError) return { status: err.statusCode, code: err.code };
+  const fromFastify = err.validation !== undefined || (typeof err.code === "string" && err.code.startsWith("FST_"));
+  const status = err.statusCode;
+  if (fromFastify && status !== undefined && status >= 400 && status < 500) return { status, code: "invalid_request" };
+  return { status: 500, code: "internal" };
 }
 
 /**
  * Builds the Fastify app (routes, hooks, activity logging) without listening, so tests can call it with
  * `app.inject()`. server.ts is what binds it to a port.
  */
-export function buildApp({ logger = true }: { logger?: boolean } = {}) {
+export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJS.WritableStream } } = {}) {
   // Fail at startup, not on the first request, if SEARCH_MODE is invalid or names a mode this setup can't serve.
   const fallbackMode = defaultMode();
   if (!availableModes()[fallbackMode]) {
@@ -89,10 +99,16 @@ export function buildApp({ logger = true }: { logger?: boolean } = {}) {
   });
 
   // Every error, on every route, has the same body: {error: {code, message}} (spec §6). Fastify calls this for
-  // thrown errors and for its own validation failures (err.validation is set, status 400).
-  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
-    const status = err instanceof RequestError ? err.statusCode : (err.statusCode ?? 500);
-    const code = err instanceof RequestError ? err.code : codeForStatus(status);
+  // thrown errors and for its own errors (validation, malformed JSON...).
+  app.setErrorHandler((err: HttpError, req, reply) => {
+    const { status, code } = classifyError(err);
+    if (status >= 500) {
+      // Replacing Fastify's default handler also replaced its error logging, so log server failures here, with
+      // the stack. Only the error is logged, never the request (its URL holds the query), and the message and
+      // stack are scrubbed of the query or question text, as in the activity log.
+      const secrets = requests.get(req)?.secrets ?? [];
+      reply.log.error({ err: { type: err.name, message: scrub(err.message, secrets), stack: scrub(err.stack ?? "", secrets) } }, "request failed");
+    }
     return reply.code(status).send({ error: { code, message: err.message } });
   });
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: "not_found", message: "Route not found" } }));

@@ -8,7 +8,10 @@ vi.mock("openai", () => ({
     chat = { completions: { create: chatCreate } };
   },
 }));
-vi.mock("./search.js", () => ({ search: searchMock, defaultMode: () => "vector" }));
+vi.mock("./search.js", async () => {
+  const { RequestError } = await vi.importActual<typeof import("./search.js")>("./search.js");
+  return { search: searchMock, defaultMode: () => "vector", RequestError };
+});
 
 const { askQuestion, parseCitations, NOT_FOUND } = await import("./rag.js");
 
@@ -201,9 +204,11 @@ describe("askQuestion", () => {
     expect(r.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0 });
   });
 
-  it("rejects an oversized prompt before calling the chat API", async () => {
+  it("rejects an oversized prompt as a 400 invalid_request, before calling the chat API", async () => {
     searchMock.mockResolvedValue([hit("alpha", "word ".repeat(13_000))]);
-    await expect(askQuestion("q", 1)).rejects.toThrow(/lower k/);
+    const err = await askQuestion("q", 1).catch((e) => e);
+    expect(err.message).toMatch(/lower k/);
+    expect(err).toMatchObject({ statusCode: 400, code: "invalid_request" });
     expect(chatCreate).not.toHaveBeenCalled();
   });
 

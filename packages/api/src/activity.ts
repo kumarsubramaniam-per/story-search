@@ -91,6 +91,12 @@ export function addToRequest(field: string, n: number): void {
 }
 
 /** Writes the one line that describes a finished request. */
+/** Replaces every secret (such as the request's query text) in a message with "[text]". */
+export function scrub(message: string, secrets: string[]): string {
+  for (const secret of secrets) if (secret) message = message.split(secret).join("[text]");
+  return message;
+}
+
 export function logRequest(store: RequestStore, route: string, status: number): void {
   const record: Record<string, unknown> = {
     id: store.id,
@@ -101,9 +107,7 @@ export function logRequest(store: RequestStore, route: string, status: number): 
     ...store.fields,
   };
   if (store.error) {
-    let message = store.error.message;
-    for (const secret of store.secrets) if (secret) message = message.split(secret).join("[text]");
-    record.error = { name: store.error.name, message: message.slice(0, 200) };
+    record.error = { name: store.error.name, message: scrub(store.error.message, store.secrets).slice(0, 200) };
   }
   logEvent("request", record);
 }
