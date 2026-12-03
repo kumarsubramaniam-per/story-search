@@ -10,8 +10,13 @@ import {
   listChunkIdsBySource,
   deleteChunks,
   milvus,
+  milvusReadiness,
 } from "./milvus.js";
 import { getEsUrl, pingEs, ensureEsIndex, indexChunks, deleteStaleEs, closeEs } from "./searchEs.js";
+
+// Watch Milvus's startup connection from the start, so a failed one can't crash the run at a random point; it is
+// awaited below, before anything is dropped, created or embedded. A dry run never needs Milvus and never awaits it.
+const waitForMilvus = milvusReadiness();
 
 // Usage: tsx src/ingest.ts [--dry-run] [--rebuild] [--batch-size N]
 //   --dry-run     parse and chunk only; no OpenAI or Milvus calls
@@ -57,7 +62,9 @@ let failure: string | undefined;
 
 try {
   if (!dryRun) {
-    // Check Elasticsearch first, so an outage stops the run before any paid embedding call.
+    // Check Milvus, then Elasticsearch, before the first destructive or paid step: with --rebuild the Elasticsearch
+    // index is dropped next, and a Milvus that is down would otherwise fail only after that, leaving it empty.
+    await waitForMilvus();
     if (esEnabled) {
       await pingEs();
       await ensureEsIndex(rebuild);

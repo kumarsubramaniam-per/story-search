@@ -3,6 +3,10 @@ import { getMinScore } from "./searchMilvus.js";
 import { availableModes, defaultMode } from "./search.js";
 import { logEvent } from "./activity.js";
 import { buildApp } from "./app.js";
+import { observeStartupConnection } from "./milvus.js";
+
+// If Milvus is down, stay up (searches answer 500 until it is reachable) and warn, instead of exiting.
+observeStartupConnection();
 
 const app = buildApp();
 

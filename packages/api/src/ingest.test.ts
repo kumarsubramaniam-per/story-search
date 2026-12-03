@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   indexChunks: vi.fn(),
   deleteStaleEs: vi.fn(),
   closeEs: vi.fn(),
+  waitForMilvus: vi.fn(), // what milvusReadiness() returns: resolves if Milvus is reachable, throws if not
 }));
 vi.mock("./source.js", () => ({ listSourceFiles: m.listSourceFiles, loadLines: m.loadLines }));
 vi.mock("./embed.js", () => ({ embedTexts: m.embedTexts, totalEmbeddingTokens: m.totalEmbeddingTokens }));
@@ -30,6 +31,7 @@ vi.mock("./milvus.js", () => ({
   listChunkIdsBySource: m.listChunkIdsBySource,
   deleteChunks: m.deleteChunks,
   milvus: { closeConnection: m.closeConnection },
+  milvusReadiness: () => m.waitForMilvus,
 }));
 vi.mock("./searchEs.js", () => ({
   getEsUrl: () => process.env.ELASTICSEARCH_URL?.trim() || null,
@@ -67,6 +69,7 @@ beforeEach(() => {
   m.embedTexts.mockImplementation(async (texts: string[]) => texts.map(() => [0.1]));
   m.listChunkIdsBySource.mockResolvedValue([]);
   m.deleteStaleEs.mockResolvedValue(0);
+  m.waitForMilvus.mockResolvedValue(undefined);
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -113,6 +116,37 @@ describe("--dry-run", () => {
       expect(fn).not.toHaveBeenCalled();
     }
     expect(lastIngestLog()).toMatchObject({ dry_run: true, files: 1, stories: 1, embedded: 0 });
+  });
+
+  it("does not need Milvus: a dry run never waits for it, so it works with Milvus down", async () => {
+    files["a.md"] = story("One", "text");
+    m.waitForMilvus.mockRejectedValue(new Error("Milvus is not reachable"));
+    await runIngest("--dry-run");
+    expect(m.waitForMilvus).not.toHaveBeenCalled();
+    expect(lastIngestLog()).toMatchObject({ dry_run: true, stories: 1 });
+  });
+});
+
+describe("Milvus down", () => {
+  it("stops before anything is dropped, created or embedded, even with --rebuild and Elasticsearch on", async () => {
+    process.env.ELASTICSEARCH_URL = "http://localhost:9200";
+    files["a.md"] = story("One", "text");
+    m.waitForMilvus.mockRejectedValue(new Error("Milvus is not reachable at localhost:19530"));
+    await expect(runIngest("--rebuild")).rejects.toThrow("Milvus is not reachable");
+    // The Elasticsearch index is not dropped and recreated empty, and the Milvus collection is not touched.
+    for (const fn of [m.pingEs, m.ensureEsIndex, m.ensureCollection, m.embedTexts, m.upsertChunks, m.deleteChunks]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+  });
+
+  it("checks Milvus before Elasticsearch and before the collection setup", async () => {
+    process.env.ELASTICSEARCH_URL = "http://localhost:9200";
+    files["a.md"] = story("One", "text");
+    await runIngest();
+    const order = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+    expect(order(m.waitForMilvus)).toBeLessThan(order(m.pingEs));
+    expect(order(m.pingEs)).toBeLessThan(order(m.ensureEsIndex));
+    expect(order(m.ensureEsIndex)).toBeLessThan(order(m.ensureCollection));
   });
 });
 
