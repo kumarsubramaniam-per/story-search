@@ -5,6 +5,19 @@ import { EMBEDDING_DIMS } from "./embed.js";
 export const COLLECTION = "stories";
 
 export const milvus = new MilvusClient({ address: "localhost:19530" });
+observeStartupConnection(milvus);
+
+/**
+ * The SDK starts connecting in the client's constructor (`connectPromise`), and nothing awaits that promise until
+ * the first Milvus call. If Milvus is down when the process starts, the promise rejects with no handler attached,
+ * and Node exits on an unhandled rejection: the API server would die instead of answering 500s. Attaching a
+ * handler marks it handled. The promise itself stays rejected, so every later call, which awaits it first, still
+ * fails with the real error. Known limit: the SDK does not retry, so if Milvus starts after the process, Milvus
+ * calls keep failing until the process is restarted.
+ */
+export function observeStartupConnection(client: { connectPromise?: Promise<unknown> }): void {
+  client.connectPromise?.catch(() => {});
+}
 
 // Milvus retries failed writes internally, so a storage problem shows up as a silent stall.
 // Fail loudly instead (this happened once when the data folder sat inside iCloud-synced ~/Documents).

@@ -7,12 +7,40 @@ vi.mock("@zilliz/milvus2-sdk-node", () => ({
     query = c.query;
     delete = c.delete;
     upsert = c.upsert;
+    // Like the real SDK with Milvus down: the constructor's connection attempt fails. Importing milvus.js below
+    // creates the client; without observeStartupConnection, vitest would report this as an unhandled rejection.
+    connectPromise = Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:19530"));
   },
   DataType: {},
 }));
 vi.mock("./embed.js", () => ({ EMBEDDING_DIMS: 1536 }));
 
-const { withTimeout, getStoredHashes, listChunkIdsBySource, deleteChunks, upsertChunks, COLLECTION } = await import("./milvus.js");
+const { withTimeout, getStoredHashes, listChunkIdsBySource, deleteChunks, upsertChunks, COLLECTION, milvus, observeStartupConnection } =
+  await import("./milvus.js");
+
+describe("startup connection (Milvus down when the process starts)", () => {
+  it("does not leave the failed connection unhandled, so the process keeps running", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const client = { connectPromise: Promise.reject(new Error("connect ECONNREFUSED")) };
+      observeStartupConnection(client);
+      await new Promise((resolve) => setTimeout(resolve, 10)); // let Node check for unhandled rejections
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("keeps the connection failed, so each later call still gets the real error", async () => {
+    // The module's own client was created with a failed connection (see the mock above).
+    await expect((milvus as unknown as { connectPromise: Promise<void> }).connectPromise).rejects.toThrow("ECONNREFUSED");
+  });
+
+  it("accepts a client with no connection promise", () => {
+    expect(() => observeStartupConnection({})).not.toThrow();
+  });
+});
 
 beforeEach(() => {
   for (const fn of Object.values(c)) fn.mockReset();
