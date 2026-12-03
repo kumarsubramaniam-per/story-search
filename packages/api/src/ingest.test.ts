@@ -302,6 +302,15 @@ describe("activity log and cleanup", () => {
     expect(m.closeEs).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the run's own error even when it is not an Error, and logs it as NonError", async () => {
+    files["a.md"] = story("One", "text");
+    const status = { error_code: "UnexpectedError", reason: "collection creation failed" }; // like the SDK's throw
+    m.ensureCollection.mockRejectedValue(status);
+    m.closeEs.mockRejectedValue(new Error("es close failed"));
+    await expect(runIngest()).rejects.toBe(status);
+    expect(lastIngestLog()).toMatchObject({ error: "NonError" });
+  });
+
   it("reports a close failure when the run itself succeeded", async () => {
     files["a.md"] = story("One", "text");
     m.closeEs.mockRejectedValue(new Error("es close failed"));

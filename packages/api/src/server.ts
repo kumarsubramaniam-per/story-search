@@ -21,5 +21,14 @@ logEvent("server_start", {
 
 // Close on Ctrl-C or a kill, so the connections shut down cleanly and the stop is logged.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => void app.close().then(() => process.exit(0)));
+  process.once(signal, () =>
+    void app.close().then(
+      () => process.exit(0),
+      (err: unknown) => {
+        // Never end Ctrl-C in an unhandled rejection: report it and exit with an error code.
+        console.error("Shutdown failed:", err);
+        process.exit(1);
+      },
+    ),
+  );
 }

@@ -553,4 +553,17 @@ describe("shutdown", () => {
     expect(m.closeConnection).toHaveBeenCalledOnce();
     expect(m.closeEs).toHaveBeenCalledOnce();
   });
+
+  it("still closes Elasticsearch and stops cleanly when closing Milvus fails, and logs the failure", async () => {
+    const lines: string[] = [];
+    const stream = new Writable({ write: (chunk, _enc, done) => (lines.push(String(chunk)), done()) });
+    const logged = buildApp({ logger: { stream } });
+    await logged.ready();
+    m.closeConnection.mockRejectedValue(new Error("channel pool already closed"));
+    await expect(logged.close()).resolves.toBeUndefined();
+    expect(m.closeEs).toHaveBeenCalled();
+    const errors = lines.map((l) => JSON.parse(l)).filter((l) => l.level >= 50);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ msg: "closing Milvus failed", error: { message: "channel pool already closed" } });
+  });
 });

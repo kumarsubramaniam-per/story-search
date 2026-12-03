@@ -323,8 +323,14 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
 
   app.addHook("onClose", async () => {
     logEvent("server_stop");
-    await milvus.closeConnection();
-    await closeEs();
+    // Close both even if one fails (a Milvus that was down at startup can fail to close its connection pool), and
+    // don't fail the shutdown over it: log the failure and let the server stop.
+    const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
+    for (const [i, result] of closed.entries()) {
+      if (result.status === "rejected") {
+        app.log.error({ error: describeError(toError(result.reason), []) }, `closing ${i === 0 ? "Milvus" : "Elasticsearch"} failed`);
+      }
+    }
   });
 
   return app;

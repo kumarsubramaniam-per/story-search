@@ -120,7 +120,7 @@ Expected spend is tiny (embedding the 17 first-test-set stories took 14,584 toke
 - **No automatic retries:** OpenAI clients use `maxRetries: 0`, so a failure can't silently repeat a paid call
 - **Limit context:** default k = 3 stories per question
 - **Skip pointless chat calls:** a question that retrieves nothing (below `MIN_SCORE`, or no keyword match) never reaches the chat model
-- **Keyword work is free:** Elasticsearch indexing and keyword search make no OpenAI calls, and ingest checks Milvus and Elasticsearch are reachable before any paid embedding call (and before `--rebuild` drops anything); the eval checks Milvus before embedding its questions
+- **Keyword work is free:** Elasticsearch indexing and keyword search make no OpenAI calls, and ingest checks Milvus and Elasticsearch are reachable before any paid embedding call (and before `--rebuild` drops anything); the eval checks Milvus and, for keyword, hybrid or `--compare`, Elasticsearch before embedding its questions
 - **Hybrid costs the same as vector:** one embedding call; the fusion is plain code, and only the final top k reach the prompt
 - **No needless re-embedding:** store a `content_hash` per chunk; ingest re-embeds only new or changed stories
 

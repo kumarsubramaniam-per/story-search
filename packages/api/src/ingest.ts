@@ -58,7 +58,8 @@ const esEnabled = getEsUrl() !== null;
 // Totals for the activity log (spec §8): counts and numbers only, no titles or text.
 const startedAt = performance.now();
 const tally = { stories: 0, embedded: 0, skipped: 0, stale_deleted: 0, es_indexed: 0, es_stale_removed: 0 };
-let failure: string | undefined;
+let runFailed = false; // whether the run threw, whatever it threw (the SDK can throw plain status objects)
+let failure: string | undefined; // the error's name, for the log only
 
 try {
   if (!dryRun) {
@@ -103,7 +104,10 @@ try {
   if (tally.stories === 0) throw new Error("No stories found in any file; check STORY_HEADER_PATTERN");
   if (dryRun) console.log("Dry run: no API or Milvus calls made.");
 } catch (err) {
-  failure = (err as Error).name; // the message can hold a story title, so only the name is logged
+  runFailed = true;
+  // The message can hold a story title, so only the name is logged. Not everything thrown is an Error (the Milvus
+  // SDK's createCollection throws a plain status object), so anything else is logged as "NonError".
+  failure = err instanceof Error ? err.name : "NonError";
   throw err;
 } finally {
   logEvent("ingest", {
@@ -119,7 +123,7 @@ try {
   // run (such as Milvus being down), it must not replace the run's own, clearer error.
   const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
   const closeFailure = closed.find((r): r is PromiseRejectedResult => r.status === "rejected");
-  if (closeFailure && !failure) throw closeFailure.reason;
+  if (closeFailure && !runFailed) throw closeFailure.reason;
 }
 
 type FileTally = Pick<typeof tally, "embedded" | "skipped" | "stale_deleted" | "es_indexed" | "es_stale_removed">;
