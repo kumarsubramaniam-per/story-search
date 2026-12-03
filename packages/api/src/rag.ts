@@ -79,6 +79,15 @@ export function parseCitations(answer: string, retrievedIds: Set<string>): { cit
   return { cited: [...cited], invalid: [...invalid] };
 }
 
+/** The chat messages for a question: the system instruction, then the stories as context and the question. */
+function buildMessages(hits: { story_id: string; title: string; text: string }[], question: string) {
+  const context = hits.map((h) => `[${h.story_id}] ${h.title}\n${h.text}`).join("\n\n---\n\n");
+  return [
+    { role: "system" as const, content: SYSTEM_PROMPT },
+    { role: "user" as const, content: `Context:\n\n${context}\n\nQuestion: ${question}` },
+  ];
+}
+
 /** Retrieval-augmented answer: find the k closest stories, then have the chat model answer from them only. */
 export async function askQuestion(
   question: string,
@@ -109,20 +118,18 @@ export async function askQuestion(
     };
   }
 
-  const context = hits.map((h) => `[${h.story_id}] ${h.title}\n${h.text}`).join("\n\n---\n\n");
-  const messages = [
-    { role: "system" as const, content: SYSTEM_PROMPT },
-    { role: "user" as const, content: `Context:\n\n${context}\n\nQuestion: ${question}` },
-  ];
+  const messages = buildMessages(hits, question);
 
   // Pre-count and reject oversized prompts before sending anything (~4 tokens of overhead per message).
-  const preCount = messages.reduce((n, m) => n + encoder.encode(m.content).length + 4, 3);
+  const countTokens = (msgs: typeof messages) => msgs.reduce((n, m) => n + encoder.encode(m.content).length + 4, 3);
+  const preCount = countTokens(messages);
   if (preCount > MAX_PROMPT_TOKENS) {
     const message = `Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS})`;
-    // With several stories the caller can fix it by lowering k: a 400. With one story, that story alone is too
-    // long, which only the collection's owner can fix: a server-side 500, logged on the terminal.
-    if (hits.length > 1) throw new RequestError(`${message}; lower k`);
-    throw new Error(`${message} with a single story; that story is too long for one prompt`);
+    // "Lower k" is only advice if it can work: k=1 keeps just the top story, so check whether that story fits on
+    // its own. If it does, the caller can fix this: a 400. If it doesn't, no k helps and only the collection's
+    // owner can fix it: a server-side 500, logged on the terminal.
+    if (countTokens(buildMessages(hits.slice(0, 1), question)) <= MAX_PROMPT_TOKENS) throw new RequestError(`${message}; lower k`);
+    throw new Error(`${message}; the top story alone is too long for one prompt`);
   }
 
   const res = await timed("chat", () =>

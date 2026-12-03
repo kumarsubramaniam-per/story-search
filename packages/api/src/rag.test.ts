@@ -205,12 +205,15 @@ describe("askQuestion", () => {
     expect(r.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0 });
   });
 
-  it("rejects a single over-long story as a server-side error, not a request the caller can fix", async () => {
-    searchMock.mockResolvedValue([hit("alpha", "word ".repeat(13_000))]);
-    const err = await askQuestion("q", 1).catch((e) => e);
-    expect(err.message).toMatch(/single story/);
-    expect(err.message).not.toMatch(/lower k/);
-    expect(err).not.toBeInstanceOf(RequestError);
+  it("rejects an over-long top story as a server-side error at any k, since no k can fix it", async () => {
+    for (const k of [1, 3]) {
+      const others = Array.from({ length: k - 1 }, (_, i) => hit(`other${i}`));
+      searchMock.mockResolvedValue([hit("alpha", "word ".repeat(13_000)), ...others]);
+      const err = await askQuestion("q", k).catch((e) => e);
+      expect(err.message, `k=${k}`).toMatch(/top story alone is too long/);
+      expect(err.message, `k=${k}`).not.toMatch(/lower k/);
+      expect(err, `k=${k}`).not.toBeInstanceOf(RequestError);
+    }
     expect(chatCreate).not.toHaveBeenCalled();
   });
 

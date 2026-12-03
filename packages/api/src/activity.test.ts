@@ -22,10 +22,16 @@ describe("scrub", () => {
     expect(scrub("nothing secret", [])).toBe("nothing secret");
   });
 
-  it("replaces a short secret only where it stands alone, so a stack trace stays readable", () => {
-    expect(scrub("Error: no match for e at searchStories (e)", ["e"])).toBe("Error: no match for [text] at searchStories ([text])");
-    expect(scrub("ab ab-c cab ab.", ["ab"])).toBe("[text] [text]-c cab [text].");
-    expect(scrub("price (1+1) vs 1+1x", ["1+1"])).toBe("price ([text]) vs 1+1x"); // regex characters are escaped
+  it("replaces a short secret everywhere, even inside longer words and in scripts without spaces", () => {
+    expect(scrub("cab ab", ["ab"])).toBe("c[text] [text]");
+    expect(scrub("XYZ旅行XYZ", ["旅行"])).toBe("XYZ[text]XYZ");
+    expect(scrub("price (1+1)", ["1+1"])).toBe("price ([text])"); // no regex: special characters are plain text
+  });
+
+  it("never throws, even on a lone surrogate that has no URL-encoded form", () => {
+    const secret = "\ud800 sample";
+    expect(() => scrub(`failed for ${secret}`, [secret])).not.toThrow();
+    expect(scrub(`failed for ${secret}`, [secret])).toBe("failed for [text]");
   });
 
   it("also replaces the secret as it appears in JSON and in a URL", () => {
@@ -38,7 +44,8 @@ describe("scrub", () => {
 
   it("accepts a non-string message", () => {
     expect(scrub(undefined, ["x"])).toBe("");
-    expect(scrub(42, ["4"])).toBe("42");
+    expect(scrub(42, ["9"])).toBe("42");
+    expect(scrub(42, ["4"])).toBe("[text]2");
   });
 });
 

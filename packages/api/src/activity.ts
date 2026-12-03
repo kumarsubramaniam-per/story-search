@@ -103,24 +103,28 @@ export function toError(thrown: unknown): Error {
   return new Error(`Non-error thrown: ${text}`);
 }
 
-// Secrets shorter than this are replaced only where they stand alone, not inside longer words: scrubbing every "e"
-// out of a stack trace would leave nothing readable, and a one- to three-character query is replaced either way
-// wherever it appears as its own word.
-const SHORT_SECRET = 4;
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** The secret percent-encoded as in a URL, or null if it can't be (encodeURIComponent throws on a lone surrogate). */
+function urlForm(secret: string): string | null {
+  try {
+    return encodeURIComponent(secret);
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Replaces every secret (such as the request's query text) in a message with "[text]". Non-strings become strings.
- * Each secret is also looked for as it appears inside JSON (quotes, backslashes and newlines escaped) and inside a
- * URL (percent-encoded), since errors often quote a request body or URL.
+ * Replaces every occurrence of every secret (such as the request's query text) in a message with "[text]".
+ * Non-strings become strings. Each secret is also looked for as it appears inside JSON (quotes, backslashes and
+ * newlines escaped) and inside a URL (percent-encoded), since errors often quote a request body or URL.
+ * This guards the "no query text in logs" rule, so it must never throw and has no exceptions: a short query is
+ * replaced everywhere too, even if that makes a stack trace harder to read.
  */
 export function scrub(message: unknown, secrets: string[]): string {
   let text = typeof message === "string" ? message : String(message ?? "");
-  const forms = secrets.flatMap((s) => (s ? [s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s)] : []));
+  const forms = secrets.flatMap((s) => (s ? [s, JSON.stringify(s).slice(1, -1), urlForm(s)] : []));
   // Longest first, so an escaped form is replaced whole before a shorter raw form could split it.
-  for (const secret of [...new Set(forms)].sort((a, b) => b.length - a.length)) {
-    if (secret.length >= SHORT_SECRET) text = text.split(secret).join("[text]");
-    else text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(secret)}(?![\\p{L}\\p{N}])`, "gu"), "[text]");
+  for (const form of [...new Set(forms)].sort((a, b) => (b?.length ?? 0) - (a?.length ?? 0))) {
+    if (form) text = text.split(form).join("[text]");
   }
   return text;
 }

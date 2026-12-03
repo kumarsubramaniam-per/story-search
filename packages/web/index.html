@@ -97,7 +97,10 @@
   <div id="history"></div>
 </main>
 
-<script>
+<script type="module">
+  // Request building and error reading live in api.js (served at /api.js), so they can be unit-tested.
+  import { callApi } from "/api.js";
+
   // Talks only to this server (same origin); no API keys ever reach the browser.
   // History lives in the page only: it grows until you press Clear or refresh the page.
   const form = document.getElementById("form");
@@ -192,21 +195,6 @@
   clearBtn.addEventListener("click", () => { historyEl.replaceChildren(); updateHistoryUi(); });
   updateHistoryUi();
 
-  async function callApi(action, method, query, k) {
-    let res;
-    try {
-      res = action === "ask"
-        ? await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: query, k, mode: method }) })
-        : await fetch(`/search?q=${encodeURIComponent(query)}&k=${k}&mode=${method}&view=snippet`); // the page shows snippets, not full text
-    } catch {
-      throw new Error("Could not reach the server. Is it running? (npm run api)");
-    }
-    const body = await res.json().catch(() => ({}));
-    // Every API error has the body {error: {code, message}}.
-    if (!res.ok) throw new Error(`Error ${res.status}: ${body.error?.message || "request failed"}`);
-    return body;
-  }
-
   function noMatchText(body) {
     if (body.mode === "keyword") return "No keyword matches for these words.";
     if (body.mode === "hybrid") return "No matches from either search.";
@@ -277,7 +265,7 @@
     updateHistoryUi();
 
     try {
-      const data = await callApi(action, method, query, k);
+      const data = await callApi(fetch, action, method, query, k);
       body.replaceChildren(action === "ask" ? renderAsk(data) : renderSearch(data));
     } catch (err) {
       body.replaceChildren(el("p", "error", err.message));

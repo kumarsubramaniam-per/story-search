@@ -1,7 +1,7 @@
 import "./env.js";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyRequest } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { getMinScore } from "./searchMilvus.js";
 import { search, availableModes, defaultMode, RequestError, SEARCH_MODES, type ErrorCode, type SearchMode } from "./search.js";
 import { closeEs } from "./searchEs.js";
@@ -60,16 +60,13 @@ type HttpError = Error & { statusCode?: number; code?: string; validation?: unkn
  * failures, malformed JSON, unsupported content type, body too large) carry a 4xx statusCode that is trusted.
  * Anything else is a server failure (500 internal), even if it carries a statusCode: the Elasticsearch client's
  * errors report Elasticsearch's own status (404 for a missing index), which says nothing about the request.
- * A body read that failed because the client disconnected mid-upload (`clientGone`, and the error is the abort
- * itself) is the client's doing: 400. Any other failure during a cancelled request is still a server failure.
+ * When unsure, it is a 500: a false 500 is only noise in the log, while a real outage reported as a 4xx is hidden.
  */
-export function classifyError(err: HttpError, clientGone = false): { status: number; code: ErrorCode } {
+export function classifyError(err: HttpError): { status: number; code: ErrorCode } {
   if (err instanceof RequestError) return { status: err.statusCode, code: err.code };
   const fromFastify = err.validation !== undefined || (typeof err.code === "string" && err.code.startsWith("FST_"));
   const status = err.statusCode;
   if (fromFastify && status !== undefined && status >= 400 && status < 500) return { status, code: "invalid_request" };
-  const isAbort = err.code === "ECONNRESET" || err.message === "aborted";
-  if (clientGone && isAbort) return { status: 400, code: "invalid_request" };
   return { status: 500, code: "internal" };
 }
 
@@ -105,7 +102,24 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   }
 
   // Request logging is off: the URL would put the user's query text in the logs. Embedding usage is logged in embed.ts.
-  const app = Fastify({ logger, disableRequestLogging: true });
+  const app = Fastify({
+    logger,
+    disableRequestLogging: true,
+    // Errors Fastify raises before routing, such as a malformed percent-escape in the path, skip the error handler,
+    // the not-found handler and every hook. This keeps them in the error contract and the activity log. The message
+    // never echoes the URL, which holds the query; the log line records only Fastify's error code.
+    frameworkErrors: (err, req, reply) => {
+      const badUrl = err.code === "FST_ERR_BAD_URL";
+      const status = badUrl ? 400 : 500;
+      const store = newRequestStore(req.id);
+      store.error = Object.assign(new Error(err.code), { name: "FrameworkError" });
+      logRequest(store, "(before routing)", status);
+      // (Fastify types this reply with route generics that reject a plain status; it is an ordinary reply.)
+      return (reply as FastifyReply)
+        .code(status)
+        .send({ error: badUrl ? { code: "invalid_request", message: "Malformed URL" } : { code: "internal", message: "Internal error" } });
+    },
+  });
 
   // Activity log (spec §8): one line per request, written when the response is done. Route patterns are logged,
   // never the URL, so the query text stays out. Handlers add counts to the request's store; see activity.ts.
@@ -126,7 +140,7 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   // thrown errors and for its own errors (validation, malformed JSON...).
   app.setErrorHandler((thrown: unknown, req, reply) => {
     const err: HttpError = toError(thrown); // a backend may reject with a string or a plain object
-    const { status, code } = classifyError(err, req.raw.readableAborted);
+    const { status, code } = classifyError(err);
     if (status >= 500) {
       // Replacing Fastify's default handler also replaced its error logging, so log server failures here, with
       // the stack. Only the error is logged, never the request (its URL holds the query), and the message and
@@ -145,6 +159,9 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
   // It is read on each request, so edits show up on refresh without restarting the server.
   const indexPath = fileURLToPath(new URL("../../web/index.html", import.meta.url));
   app.get("/", async (_req, reply) => reply.type("text/html; charset=utf-8").send(fs.readFileSync(indexPath, "utf8")));
+  // The page's API helpers (packages/web/api.js), imported by the page as an ES module.
+  const apiJsPath = fileURLToPath(new URL("../../web/api.js", import.meta.url));
+  app.get("/api.js", async (_req, reply) => reply.type("text/javascript; charset=utf-8").send(fs.readFileSync(apiJsPath, "utf8")));
 
   // GET /search?q=...&k=3&mode=vector|keyword|hybrid&view=full|snippet  ->  ranked stories with scores
   app.get(

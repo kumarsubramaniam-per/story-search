@@ -91,6 +91,14 @@ describe("GET /", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toContain("text/html");
   });
+
+  it("serves the page's API helpers as JavaScript, which the page imports", async () => {
+    const res = await app.inject("/api.js");
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/javascript");
+    expect(res.body).toContain("export async function callApi");
+    expect((await app.inject("/")).body).toContain('import { callApi } from "/api.js"');
+  });
 });
 
 describe("GET /search", () => {
@@ -200,14 +208,10 @@ describe("classifyError", () => {
     expect(classifyError(Object.assign(new Error("x"), { statusCode: 500, code: "FST_ERR_SOMETHING" }))).toEqual({ status: 500, code: "internal" });
   });
 
-  it("treats a body read aborted by a departed client as the client's, but nothing else", () => {
-    expect(classifyError(Object.assign(new Error("aborted"), { statusCode: 400 }), true)).toEqual({ status: 400, code: "invalid_request" });
-    expect(classifyError(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), true)).toEqual({ status: 400, code: "invalid_request" });
-    // The same abort with the client still there, or a backend outage during a cancelled request: server failures.
-    expect(classifyError(Object.assign(new Error("aborted"), { statusCode: 400 }), false)).toEqual({ status: 500, code: "internal" });
-    expect(classifyError(new Error("milvus unavailable"), true)).toEqual({ status: 500, code: "internal" });
-    // Fastify's own 413 keeps its status even if the client then left.
-    expect(classifyError(Object.assign(new Error("too large"), { statusCode: 413, code: "FST_ERR_CTP_BODY_TOO_LARGE" }), true)).toEqual({ status: 413, code: "invalid_request" });
+  it("treats a connection reset as a server failure, whatever status it carries", () => {
+    // A backend dropping the connection must not be hidden as the client's fault.
+    expect(classifyError(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }))).toEqual({ status: 500, code: "internal" });
+    expect(classifyError(Object.assign(new Error("aborted"), { statusCode: 400 }))).toEqual({ status: 500, code: "internal" });
   });
 });
 
@@ -295,6 +299,15 @@ describe("error body on other routes", () => {
     const res = await app.inject("/no/such/route");
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: { code: "not_found", message: "Route not found" } });
+  });
+
+  it("answers a malformed URL with the error contract and logs it, without echoing or logging the query", async () => {
+    const res = await app.inject("/search%ZZ?q=a-very-private-sample-query");
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: { code: "invalid_request", message: "Malformed URL" } });
+    expect(lastRequest()).toMatchObject({ route: "(before routing)", status: 400, error: { name: "FrameworkError", message: "FST_ERR_BAD_URL" } });
+    expect(fs.readFileSync(process.env.LOG_FILE!, "utf8")).not.toContain("a-very-private-sample-query");
+    expect(m.search).not.toHaveBeenCalled();
   });
 
   it("answers malformed JSON on /ask with 400 invalid_request", async () => {
