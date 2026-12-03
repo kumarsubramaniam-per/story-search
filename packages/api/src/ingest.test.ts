@@ -297,9 +297,9 @@ describe("activity log and cleanup", () => {
   it("keeps the run's own error when closing a connection also fails, and still closes the other one", async () => {
     files["a.md"] = story("One", "text");
     m.waitForMilvus.mockRejectedValue(new Error("Milvus is not reachable at localhost:19530"));
-    m.closeConnection.mockRejectedValue(new Error("channel pool already closed"));
+    m.closeEs.mockRejectedValue(new Error("es close failed")); // (Milvus's own close never rejects in SDK 3.0.6)
     await expect(runIngest()).rejects.toThrow("Milvus is not reachable");
-    expect(m.closeEs).toHaveBeenCalledTimes(1);
+    expect(m.closeConnection).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the run's own error even when it is not an Error, and logs it as NonError", async () => {
@@ -311,10 +311,19 @@ describe("activity log and cleanup", () => {
     expect(lastIngestLog()).toMatchObject({ error: "NonError" });
   });
 
-  it("reports a close failure when the run itself succeeded", async () => {
+  it("only warns about a close failure: a run that succeeded still succeeds", async () => {
     files["a.md"] = story("One", "text");
     m.closeEs.mockRejectedValue(new Error("es close failed"));
-    await expect(runIngest()).rejects.toThrow("es close failed");
+    await expect(runIngest()).resolves.toBeUndefined();
     expect(m.closeConnection).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(console.warn)).toHaveBeenCalledWith("Closing Elasticsearch failed: es close failed");
+    expect(lastIngestLog()).not.toHaveProperty("error"); // the log and the outcome agree: the run worked
+  });
+
+  it("only warns for a dry run too, which never needed Milvus", async () => {
+    files["a.md"] = story("One", "text");
+    m.closeConnection.mockRejectedValue("not an Error");
+    await expect(runIngest("--dry-run")).resolves.toBeUndefined();
+    expect(vi.mocked(console.warn)).toHaveBeenCalledWith("Closing Milvus failed: not an Error");
   });
 });

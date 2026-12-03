@@ -58,7 +58,6 @@ const esEnabled = getEsUrl() !== null;
 // Totals for the activity log (spec §8): counts and numbers only, no titles or text.
 const startedAt = performance.now();
 const tally = { stories: 0, embedded: 0, skipped: 0, stale_deleted: 0, es_indexed: 0, es_stale_removed: 0 };
-let runFailed = false; // whether the run threw, whatever it threw (the SDK can throw plain status objects)
 let failure: string | undefined; // the error's name, for the log only
 
 try {
@@ -104,7 +103,6 @@ try {
   if (tally.stories === 0) throw new Error("No stories found in any file; check STORY_HEADER_PATTERN");
   if (dryRun) console.log("Dry run: no API or Milvus calls made.");
 } catch (err) {
-  runFailed = true;
   // The message can hold a story title, so only the name is logged. Not everything thrown is an Error (the Milvus
   // SDK's createCollection throws a plain status object), so anything else is logged as "NonError".
   failure = err instanceof Error ? err.name : "NonError";
@@ -119,11 +117,15 @@ try {
     ms: Math.round(performance.now() - startedAt),
     ...(failure ? { error: failure } : {}),
   });
-  // Close both even if one fails. A close failure is reported only when the run itself succeeded: after a failed
-  // run (such as Milvus being down), it must not replace the run's own, clearer error.
+  // Close both even if one fails. Closing connections at exit does not decide whether the run worked, so a close
+  // failure is only a warning: it never replaces the run's own error, and never fails a run that succeeded.
   const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
-  const closeFailure = closed.find((r): r is PromiseRejectedResult => r.status === "rejected");
-  if (closeFailure && !runFailed) throw closeFailure.reason;
+  closed.forEach((result, i) => {
+    if (result.status === "rejected") {
+      const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      console.warn(`Closing ${i === 0 ? "Milvus" : "Elasticsearch"} failed: ${reason}`);
+    }
+  });
 }
 
 type FileTally = Pick<typeof tally, "embedded" | "skipped" | "stale_deleted" | "es_indexed" | "es_stale_removed">;
