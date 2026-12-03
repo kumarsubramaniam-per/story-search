@@ -73,14 +73,28 @@ type HttpError = Error & { statusCode?: number; code?: string; validation?: unkn
  * site's hostname in Host, so only loopback names are accepted. The port is not checked: the hostname is what the
  * attack changes.
  */
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+// An exact match, not URL parsing: a URL parser would read "evil.example@localhost" or "localhost/x" as localhost.
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
 export function hostAllowed(host: string | undefined): boolean {
-  if (!host) return false;
-  try {
-    return LOOPBACK_HOSTS.has(new URL(`http://${host}`).hostname); // URL parsing lowercases and handles [::1]:port
-  } catch {
-    return false;
-  }
+  return typeof host === "string" && LOOPBACK_HOST.test(host);
+}
+
+/**
+ * Whether a request may come from where it says it comes from. The Host check stops other sites from reading
+ * replies, but not from sending requests: a page elsewhere can load <img src="http://127.0.0.1:3000/search?q=x">
+ * in a loop, and each load costs an embedding call even though the browser hides the reply. Browsers mark such
+ * requests themselves, so refuse:
+ * - `Sec-Fetch-Site` other than `same-origin` (this server's own page) or `none` (typed in the address bar); every
+ *   modern browser sends it, on image and script loads too. `same-site` is refused as well: any other local app on
+ *   another port counts as the same site.
+ * - an `Origin` other than this server's own (`http://` + the Host already checked); `null` included.
+ * Clients that are not browsers (the eval, an MCP server, curl) send neither header and are not affected.
+ */
+export function originAllowed(headers: { host?: string; origin?: string; "sec-fetch-site"?: string | string[] }): boolean {
+  const site = headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") return false;
+  if (headers.origin !== undefined && headers.origin.toLowerCase() !== `http://${headers.host ?? ""}`.toLowerCase()) return false;
+  return true;
 }
 
 /**
@@ -114,16 +128,20 @@ const CLIENT_ERRORS: Record<string, { status: number; message: string }> = {
   HPE_HEADER_OVERFLOW: { status: 431, message: "Request headers too large" },
   ERR_HTTP_REQUEST_TIMEOUT: { status: 408, message: "Request timeout" },
 };
-type ClientSocket = { writable: boolean; end(data: string): void; destroy(): void };
+// `_httpMessage` is Node's response currently in progress on this connection, if any (an earlier request on a
+// keep-alive connection that is still being answered).
+type ClientSocket = { writable: boolean; _httpMessage?: unknown; end(data: string, done: () => void): void; destroy(): void };
 
 /**
  * Fastify's clientErrorHandler: answers socket-level errors with the error contract and an activity line, written
  * straight to the socket because there is no request or reply object yet. Only the error code is logged, never
- * the error's message or raw packet, which hold the request line (and so the query). A connection the client
- * already reset gets no reply.
+ * the error's message or raw packet, which hold the request line (and so the query).
+ * No reply is written if the client already reset the connection, or if an earlier request on the same connection
+ * is still being answered: the client would read this error as the reply to that request. The connection is just
+ * closed then. After a reply it is closed fully, so a client that never closes its side can't keep it open.
  */
 export function handleClientError(err: Error & { code?: string }, socket: ClientSocket): void {
-  if (err.code === "ECONNRESET" || !socket.writable) {
+  if (err.code === "ECONNRESET" || !socket.writable || socket._httpMessage) {
     socket.destroy();
     return;
   }
@@ -135,6 +153,7 @@ export function handleClientError(err: Error & { code?: string }, socket: Client
   socket.end(
     `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nContent-Type: application/json; charset=utf-8\r\n` +
       `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+    () => socket.destroy(), // once the reply is written
   );
 }
 
@@ -189,6 +208,10 @@ export function buildApp({ logger = true }: { logger?: boolean | { stream: NodeJ
     requests.set(req, newRequestStore(req.id));
     // Refuse requests addressed to any other hostname (DNS rebinding; see hostAllowed), on every route.
     if (!hostAllowed(req.headers.host)) throw new RequestError("Host not allowed: this API answers only on 127.0.0.1, localhost or [::1]", 403, "forbidden_host");
+    // Refuse requests a web page on another site made the browser send (see originAllowed), on every route.
+    if (!originAllowed(req.headers)) {
+      throw new RequestError("Cross-site request refused: call this API from its own page or from a client that is not a browser", 403, "forbidden_origin");
+    }
   });
   app.addHook("onError", async (req, _reply, err) => {
     const store = requests.get(req);

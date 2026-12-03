@@ -21,7 +21,7 @@ vi.mock("./searchEs.js", () => ({
   getEsUrl: () => process.env.ELASTICSEARCH_URL?.trim() || null,
 }));
 
-const { buildApp, classifyError, describeError, frameworkErrorReply, handleClientError, hostAllowed } = await import("./app.js");
+const { buildApp, classifyError, describeError, frameworkErrorReply, handleClientError, hostAllowed, originAllowed } = await import("./app.js");
 const { RequestError } = await import("./search.js");
 
 const hit = (id: string): SearchHit => ({
@@ -97,7 +97,7 @@ describe("GET /", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toContain("text/javascript");
     expect(res.body).toContain("export async function callApi");
-    expect((await app.inject("/")).body).toContain('import { callApi } from "/api.js"');
+    expect((await app.inject("/")).body).toContain('await import("/api.js")');
   });
 });
 
@@ -257,10 +257,41 @@ describe("hostAllowed (DNS rebinding guard)", () => {
       expect(hostAllowed(host), String(host)).toBe(false);
     }
   });
+
+  it("refuses Host values a URL parser would read as loopback (userinfo, path, fragment, bad port)", () => {
+    for (const host of ["sample.example@localhost", "localhost/x", "localhost#sample.example", "localhost?x", "localhost:", "localhost:123456", " localhost"]) {
+      expect(hostAllowed(host), host).toBe(false);
+    }
+  });
+});
+
+describe("originAllowed (cross-site guard)", () => {
+  const host = "127.0.0.1:3000";
+  it("accepts the server's own page, a typed-in URL and clients that are not browsers", () => {
+    expect(originAllowed({ host })).toBe(true); // curl, the eval, an MCP server: neither header
+    expect(originAllowed({ host, "sec-fetch-site": "same-origin" })).toBe(true);
+    expect(originAllowed({ host, "sec-fetch-site": "none" })).toBe(true);
+    expect(originAllowed({ host, "sec-fetch-site": "same-origin", origin: "http://127.0.0.1:3000" })).toBe(true);
+    expect(originAllowed({ host: "LOCALHOST:3000", origin: "http://localhost:3000" })).toBe(true);
+  });
+
+  it("refuses what a page on another site makes the browser send", () => {
+    expect(originAllowed({ host, "sec-fetch-site": "cross-site" })).toBe(false); // e.g. an <img> on another site
+    expect(originAllowed({ host, "sec-fetch-site": "same-site" })).toBe(false); // another local app on another port
+    expect(originAllowed({ host, origin: "http://sample.example" })).toBe(false);
+    expect(originAllowed({ host, origin: "http://127.0.0.1:8080" })).toBe(false);
+    expect(originAllowed({ host, origin: "null" })).toBe(false); // sandboxed frames, file:// pages
+  });
 });
 
 describe("handleClientError", () => {
-  const fakeSocket = (writable = true) => ({ writable, end: vi.fn(), destroy: vi.fn() });
+  // A fake socket whose end() finishes writing at once and calls its callback, as a real one does when flushed.
+  const fakeSocket = (writable = true, _httpMessage?: unknown) => ({
+    writable,
+    _httpMessage,
+    end: vi.fn((_data: string, done: () => void) => done()),
+    destroy: vi.fn(),
+  });
   // Like Node's parser errors: the raw packet holds the request line, query included.
   const parserError = (code: string) =>
     Object.assign(new Error(`Parse Error: ${code}`), { code, rawPacket: Buffer.from("GET /search?q=a-very-private-sample-query HTTP/1.1") });
@@ -283,14 +314,24 @@ describe("handleClientError", () => {
     expect(fs.readFileSync(process.env.LOG_FILE!, "utf8")).not.toContain("a-very-private-sample-query");
   });
 
-  it("closes a connection the client already reset, or that can't be written to, without replying", () => {
-    for (const [err, socket] of [
-      [parserError("ECONNRESET"), fakeSocket()],
-      [parserError("HPE_INVALID_METHOD"), fakeSocket(false)],
+  it("closes the connection fully once the reply is written", () => {
+    const socket = fakeSocket();
+    handleClientError(parserError("HPE_INVALID_METHOD"), socket);
+    expect(socket.end).toHaveBeenCalledOnce();
+    expect(socket.destroy).toHaveBeenCalledOnce();
+    expect(socket.end.mock.invocationCallOrder[0]).toBeLessThan(socket.destroy.mock.invocationCallOrder[0]);
+  });
+
+  it("closes the connection without replying if the client reset it, it can't be written, or an earlier reply is pending", () => {
+    for (const [label, err, socket] of [
+      ["reset", parserError("ECONNRESET"), fakeSocket()],
+      ["not writable", parserError("HPE_INVALID_METHOD"), fakeSocket(false)],
+      // A keep-alive client sent a valid request, then garbage: the 400 would be read as the first request's reply.
+      ["earlier reply pending", parserError("HPE_INVALID_METHOD"), fakeSocket(true, { headersSent: false })],
     ] as const) {
       handleClientError(err, socket);
-      expect(socket.end).not.toHaveBeenCalled();
-      expect(socket.destroy).toHaveBeenCalledOnce();
+      expect(socket.end, label).not.toHaveBeenCalled();
+      expect(socket.destroy, label).toHaveBeenCalledOnce();
     }
   });
 });
@@ -384,6 +425,24 @@ describe("error body on other routes", () => {
     expect(m.askQuestion).not.toHaveBeenCalled();
     // The same request on a loopback name is answered.
     expect((await app.inject({ url: "/search?q=x", headers: { host: "127.0.0.1:3000" } })).statusCode).toBe(200);
+  });
+
+  it("refuses a cross-site request with 403 forbidden_origin before any search or chat call, and logs it", async () => {
+    m.search.mockResolvedValue([hit("a")]);
+    m.askQuestion.mockResolvedValue(askResult());
+    for (const req of [
+      { url: "/search?q=x&mode=vector", headers: { "sec-fetch-site": "cross-site" } },
+      { method: "POST" as const, url: "/ask", headers: { origin: "http://sample.example" }, payload: { question: "x" } },
+    ]) {
+      const res = await app.inject(req);
+      expect(res.statusCode, req.url).toBe(403);
+      expect(res.json().error.code, req.url).toBe("forbidden_origin");
+      expect(lastRequest(), req.url).toMatchObject({ status: 403, error: { name: "RequestError" } });
+    }
+    expect(m.search).not.toHaveBeenCalled(); // no embedding call was spent
+    expect(m.askQuestion).not.toHaveBeenCalled();
+    // The server's own page is answered.
+    expect((await app.inject({ url: "/search?q=x", headers: { "sec-fetch-site": "same-origin" } })).statusCode).toBe(200);
   });
 
   it("answers a malformed URL with the error contract and logs it, without echoing or logging the query", async () => {

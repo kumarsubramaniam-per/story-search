@@ -85,8 +85,8 @@
           <option>1</option><option selected>3</option><option>5</option><option>10</option>
         </select>
       </label>
-      <!-- Disabled until the page's script (a module that first loads /api.js) is ready; a disabled default button
-           also stops Enter from submitting the form natively and reloading the page. -->
+      <!-- Disabled until the page's script has loaded /api.js; a disabled default button also stops Enter from
+           submitting the form natively and reloading the page. -->
       <button id="submit" class="primary" type="submit" disabled>Find stories</button>
     </div>
     <p id="mode-hint" class="hint"></p>
@@ -100,8 +100,9 @@
 </main>
 
 <script type="module">
-  // Request building and error reading live in api.js (served at /api.js), so they can be unit-tested.
-  import { callApi } from "/api.js";
+  // Request building and error reading live in api.js (served at /api.js), so they can be unit-tested. It is
+  // loaded at the end of this script with a dynamic import, so a failed load can be reported on the page.
+  let callApi;
 
   // Talks only to this server (same origin); no API keys ever reach the browser.
   // History lives in the page only: it grows until you press Clear or refresh the page.
@@ -277,8 +278,13 @@
     }
   });
 
-  // The script (and the /api.js it imports) is loaded and the submit handler is in place: allow submitting.
-  submitBtn.disabled = false;
+  // Load the API helpers, then allow submitting. If they can't be loaded, say so instead of leaving a dead button.
+  try {
+    ({ callApi } = await import("/api.js"));
+    submitBtn.disabled = false;
+  } catch {
+    historyEl.prepend(el("p", "error", "Could not load the page's script (/api.js). Reload the page, or check that the server is running (npm run api)."));
+  }
 </script>
 </body>
 </html>
