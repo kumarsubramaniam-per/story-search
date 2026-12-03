@@ -15,7 +15,7 @@ import {
 import { getEsUrl, pingEs, ensureEsIndex, indexChunks, deleteStaleEs, closeEs } from "./searchEs.js";
 
 // Watch Milvus's startup connection from the start, so a failed one can't crash the run at a random point; it is
-// awaited below, before anything is dropped, created or embedded. A dry run never needs Milvus and never awaits it.
+// awaited below, before the first drop, create or embedding call. A dry run never needs Milvus and never awaits it.
 const waitForMilvus = milvusReadiness();
 
 // Usage: tsx src/ingest.ts [--dry-run] [--rebuild] [--batch-size N]
@@ -62,8 +62,12 @@ let failure: string | undefined; // the error's name, for the log only
 
 try {
   if (!dryRun) {
-    // Check Milvus, then Elasticsearch, before the first destructive or paid step: with --rebuild the Elasticsearch
-    // index is dropped next, and a Milvus that is down would otherwise fail only after that, leaving it empty.
+    // Check Milvus's connection, then Elasticsearch, before the first destructive or paid step, so a store that is
+    // down stops the run before anything is dropped. These checks can't rule out a later failure: with --rebuild,
+    // a Milvus that connects but then fails to set up its collection fails after the Elasticsearch index was
+    // dropped and recreated, leaving it empty. That order is deliberate (spec §11): an empty Elasticsearch index
+    // is refilled for free by the next successful ingest, while the reverse order could leave Milvus empty, and
+    // refilling Milvus means paying to re-embed every story.
     await waitForMilvus();
     if (esEnabled) {
       await pingEs();
