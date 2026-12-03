@@ -117,8 +117,13 @@ export async function askQuestion(
 
   // Pre-count and reject oversized prompts before sending anything (~4 tokens of overhead per message).
   const preCount = messages.reduce((n, m) => n + encoder.encode(m.content).length + 4, 3);
-  // The caller can fix this by lowering k, so it is a 400 invalid_request, not a server failure.
-  if (preCount > MAX_PROMPT_TOKENS) throw new RequestError(`Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS}); lower k`);
+  if (preCount > MAX_PROMPT_TOKENS) {
+    const message = `Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS})`;
+    // With several stories the caller can fix it by lowering k: a 400. With one story, that story alone is too
+    // long, which only the collection's owner can fix: a server-side 500, logged on the terminal.
+    if (hits.length > 1) throw new RequestError(`${message}; lower k`);
+    throw new Error(`${message} with a single story; that story is too long for one prompt`);
+  }
 
   const res = await timed("chat", () =>
     openai.chat.completions.create({

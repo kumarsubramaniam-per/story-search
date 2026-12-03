@@ -28,6 +28,14 @@ describe("scrub", () => {
     expect(scrub("price (1+1) vs 1+1x", ["1+1"])).toBe("price ([text]) vs 1+1x"); // regex characters are escaped
   });
 
+  it("also replaces the secret as it appears in JSON and in a URL", () => {
+    const secret = 'say "hi"\nnow & then';
+    const inJson = `request failed: ${JSON.stringify({ q: secret })}`;
+    const inUrl = `GET /search?q=${encodeURIComponent(secret)}&k=3`;
+    expect(scrub(inJson, [secret])).toBe('request failed: {"q":"[text]"}');
+    expect(scrub(inUrl, [secret])).toBe("GET /search?q=[text]&k=3");
+  });
+
   it("accepts a non-string message", () => {
     expect(scrub(undefined, ["x"])).toBe("");
     expect(scrub(42, ["4"])).toBe("42");

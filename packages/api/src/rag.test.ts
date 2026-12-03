@@ -14,6 +14,7 @@ vi.mock("./search.js", async () => {
 });
 
 const { askQuestion, parseCitations, NOT_FOUND } = await import("./rag.js");
+const { RequestError } = await import("./search.js");
 
 const hit = (id: string, text = `Body of ${id}.`): SearchHit => ({
   chunk_id: `story-${id}`,
@@ -204,9 +205,18 @@ describe("askQuestion", () => {
     expect(r.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0 });
   });
 
-  it("rejects an oversized prompt as a 400 invalid_request, before calling the chat API", async () => {
+  it("rejects a single over-long story as a server-side error, not a request the caller can fix", async () => {
     searchMock.mockResolvedValue([hit("alpha", "word ".repeat(13_000))]);
     const err = await askQuestion("q", 1).catch((e) => e);
+    expect(err.message).toMatch(/single story/);
+    expect(err.message).not.toMatch(/lower k/);
+    expect(err).not.toBeInstanceOf(RequestError);
+    expect(chatCreate).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized prompt from several stories as a 400 invalid_request, before calling the chat API", async () => {
+    searchMock.mockResolvedValue([hit("alpha", "word ".repeat(7_000)), hit("beta", "word ".repeat(7_000))]);
+    const err = await askQuestion("q", 2).catch((e) => e);
     expect(err.message).toMatch(/lower k/);
     expect(err).toMatchObject({ statusCode: 400, code: "invalid_request" });
     expect(chatCreate).not.toHaveBeenCalled();

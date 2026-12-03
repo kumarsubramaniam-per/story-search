@@ -19,6 +19,7 @@ export class RequestError extends Error {
     public code: ErrorCode = "invalid_request",
   ) {
     super(message);
+    this.name = "RequestError"; // so the activity log tells a client error from a crash ("Error")
   }
 }
 

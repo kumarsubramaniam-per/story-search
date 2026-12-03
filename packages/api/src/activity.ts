@@ -109,11 +109,16 @@ export function toError(thrown: unknown): Error {
 const SHORT_SECRET = 4;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Replaces every secret (such as the request's query text) in a message with "[text]". Non-strings become strings. */
+/**
+ * Replaces every secret (such as the request's query text) in a message with "[text]". Non-strings become strings.
+ * Each secret is also looked for as it appears inside JSON (quotes, backslashes and newlines escaped) and inside a
+ * URL (percent-encoded), since errors often quote a request body or URL.
+ */
 export function scrub(message: unknown, secrets: string[]): string {
   let text = typeof message === "string" ? message : String(message ?? "");
-  for (const secret of secrets) {
-    if (!secret) continue;
+  const forms = secrets.flatMap((s) => (s ? [s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s)] : []));
+  // Longest first, so an escaped form is replaced whole before a shorter raw form could split it.
+  for (const secret of [...new Set(forms)].sort((a, b) => b.length - a.length)) {
     if (secret.length >= SHORT_SECRET) text = text.split(secret).join("[text]");
     else text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(secret)}(?![\\p{L}\\p{N}])`, "gu"), "[text]");
   }

@@ -95,6 +95,12 @@ async function embedQuestions(qs: { question: string }[]): Promise<{ vectors: Ma
 
 // --- via http: ask the running server ----------------------------------------------------------------
 
+/** ": <code>: <message>" from the API's error body {error: {code, message}}, or "" if the body isn't one. */
+async function errorDetail(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+  return body.error?.message ? `: ${body.error.code}: ${body.error.message}` : "";
+}
+
 async function searchHttp(question: string): Promise<Hit[]> {
   let res: Response;
   try {
@@ -103,7 +109,7 @@ async function searchHttp(question: string): Promise<Hit[]> {
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
-  if (!res.ok) throw new Error(`/search returned ${res.status}`);
+  if (!res.ok) throw new Error(`/search returned ${res.status}${await errorDetail(res)}`);
   return ((await res.json()) as { results: Hit[] }).results;
 }
 
@@ -118,7 +124,7 @@ async function askHttp(question: string): Promise<AskResult> {
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
-  if (!res.ok) throw new Error(`/ask returned ${res.status}`);
+  if (!res.ok) throw new Error(`/ask returned ${res.status}${await errorDetail(res)}`);
   return (await res.json()) as AskResult;
 }
 

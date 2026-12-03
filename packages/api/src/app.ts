@@ -60,14 +60,16 @@ type HttpError = Error & { statusCode?: number; code?: string; validation?: unkn
  * failures, malformed JSON, unsupported content type, body too large) carry a 4xx statusCode that is trusted.
  * Anything else is a server failure (500 internal), even if it carries a statusCode: the Elasticsearch client's
  * errors report Elasticsearch's own status (404 for a missing index), which says nothing about the request.
- * A client that disconnected mid-request (`clientGone`) caused its own failure: 400, not a server fault.
+ * A body read that failed because the client disconnected mid-upload (`clientGone`, and the error is the abort
+ * itself) is the client's doing: 400. Any other failure during a cancelled request is still a server failure.
  */
 export function classifyError(err: HttpError, clientGone = false): { status: number; code: ErrorCode } {
   if (err instanceof RequestError) return { status: err.statusCode, code: err.code };
-  if (clientGone) return { status: 400, code: "invalid_request" };
   const fromFastify = err.validation !== undefined || (typeof err.code === "string" && err.code.startsWith("FST_"));
   const status = err.statusCode;
   if (fromFastify && status !== undefined && status >= 400 && status < 500) return { status, code: "invalid_request" };
+  const isAbort = err.code === "ECONNRESET" || err.message === "aborted";
+  if (clientGone && isAbort) return { status: 400, code: "invalid_request" };
   return { status: 500, code: "internal" };
 }
 
@@ -76,10 +78,17 @@ export function classifyError(err: HttpError, clientGone = false): { status: num
  * errors keep the host and errno), each scrubbed of the request's query or question text.
  */
 export function describeError(err: Error, secrets: string[]) {
+  // One line per error: "Name [CODE]: message", where CODE is a Node error code such as ECONNREFUSED. An
+  // AggregateError (one failed connection per address of a host) often has an empty message; its errors are listed.
+  const line = (e: Error): string => {
+    const code = (e as { code?: unknown }).code;
+    let text = `${e.name}${typeof code === "string" ? ` [${code}]` : ""}: ${e.message}`;
+    if (e instanceof AggregateError) text += ` (${e.errors.slice(0, 3).map((x) => line(toError(x))).join("; ")})`;
+    return text;
+  };
   const causes: string[] = [];
-  for (let c: unknown = err.cause; c !== undefined && causes.length < 3; c = c instanceof Error ? c.cause : undefined) {
-    const e = toError(c);
-    causes.push(scrub(`${e.name}: ${e.message}`, secrets));
+  for (let c: unknown = err.cause; c != null && causes.length < 3; c = c instanceof Error ? c.cause : undefined) {
+    causes.push(scrub(line(toError(c)), secrets));
   }
   return { name: err.name, message: scrub(err.message, secrets), stack: scrub(err.stack ?? "", secrets), causes };
 }

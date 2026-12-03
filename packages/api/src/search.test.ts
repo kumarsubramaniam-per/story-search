@@ -82,6 +82,7 @@ describe("search", () => {
       expect(err).toBeInstanceOf(RequestError);
       expect(err.statusCode).toBe(400);
       expect(err.code).toBe("mode_unavailable");
+      expect(err.name).toBe("RequestError");
       expect(err.message).toMatch(/ELASTICSEARCH_URL/);
     }
     expect(m.embedTexts).not.toHaveBeenCalled();

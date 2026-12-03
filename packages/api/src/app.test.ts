@@ -200,10 +200,14 @@ describe("classifyError", () => {
     expect(classifyError(Object.assign(new Error("x"), { statusCode: 500, code: "FST_ERR_SOMETHING" }))).toEqual({ status: 500, code: "internal" });
   });
 
-  it("treats a failure after the client disconnected as the client's, not a server fault", () => {
-    const aborted = Object.assign(new Error("aborted"), { statusCode: 400, code: "ECONNRESET" });
-    expect(classifyError(aborted, true)).toEqual({ status: 400, code: "invalid_request" });
-    expect(classifyError(aborted, false)).toEqual({ status: 500, code: "internal" });
+  it("treats a body read aborted by a departed client as the client's, but nothing else", () => {
+    expect(classifyError(Object.assign(new Error("aborted"), { statusCode: 400 }), true)).toEqual({ status: 400, code: "invalid_request" });
+    expect(classifyError(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), true)).toEqual({ status: 400, code: "invalid_request" });
+    // The same abort with the client still there, or a backend outage during a cancelled request: server failures.
+    expect(classifyError(Object.assign(new Error("aborted"), { statusCode: 400 }), false)).toEqual({ status: 500, code: "internal" });
+    expect(classifyError(new Error("milvus unavailable"), true)).toEqual({ status: 500, code: "internal" });
+    // Fastify's own 413 keeps its status even if the client then left.
+    expect(classifyError(Object.assign(new Error("too large"), { statusCode: 413, code: "FST_ERR_CTP_BODY_TOO_LARGE" }), true)).toEqual({ status: 413, code: "invalid_request" });
   });
 });
 
@@ -219,6 +223,16 @@ describe("describeError", () => {
     for (let i = 1; i <= 5; i++) deep = new Error(`level ${i}`, { cause: deep });
     expect(describeError(deep, []).causes).toHaveLength(3);
     expect(describeError(new Error("x", { cause: "plain cause" }), []).causes).toEqual(["Error: plain cause"]);
+    expect(describeError(new Error("x", { cause: null }), []).causes).toEqual([]);
+  });
+
+  it("shows Node error codes and expands an AggregateError with an empty message", () => {
+    const refused = (addr: string) => Object.assign(new Error(`connect ECONNREFUSED ${addr}`), { code: "ECONNREFUSED" });
+    const agg = Object.assign(new AggregateError([refused("::1:9200"), refused("127.0.0.1:9200")], ""), { code: "ECONNREFUSED" });
+    const d = describeError(new Error("fetch failed", { cause: agg }), []);
+    expect(d.causes).toEqual([
+      "AggregateError [ECONNREFUSED]:  (Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200; Error [ECONNREFUSED]: connect ECONNREFUSED 127.0.0.1:9200)",
+    ]);
   });
 });
 
