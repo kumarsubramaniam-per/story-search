@@ -1,7 +1,7 @@
 import "./env.js";
 import OpenAI from "openai";
 import { getEncoding } from "js-tiktoken";
-import { search, defaultMode, type SearchMode } from "./search.js";
+import { search, defaultMode, RequestError, type SearchMode } from "./search.js";
 import { timed } from "./activity.js";
 
 // Guardrails (spec §8): reject before spending, and cap what the model may spend.
@@ -79,6 +79,15 @@ export function parseCitations(answer: string, retrievedIds: Set<string>): { cit
   return { cited: [...cited], invalid: [...invalid] };
 }
 
+/** The chat messages for a question: the system instruction, then the stories as context and the question. */
+function buildMessages(hits: { story_id: string; title: string; text: string }[], question: string) {
+  const context = hits.map((h) => `[${h.story_id}] ${h.title}\n${h.text}`).join("\n\n---\n\n");
+  return [
+    { role: "system" as const, content: SYSTEM_PROMPT },
+    { role: "user" as const, content: `Context:\n\n${context}\n\nQuestion: ${question}` },
+  ];
+}
+
 /** Retrieval-augmented answer: find the k closest stories, then have the chat model answer from them only. */
 export async function askQuestion(
   question: string,
@@ -109,15 +118,20 @@ export async function askQuestion(
     };
   }
 
-  const context = hits.map((h) => `[${h.story_id}] ${h.title}\n${h.text}`).join("\n\n---\n\n");
-  const messages = [
-    { role: "system" as const, content: SYSTEM_PROMPT },
-    { role: "user" as const, content: `Context:\n\n${context}\n\nQuestion: ${question}` },
-  ];
+  const messages = buildMessages(hits, question);
 
   // Pre-count and reject oversized prompts before sending anything (~4 tokens of overhead per message).
-  const preCount = messages.reduce((n, m) => n + encoder.encode(m.content).length + 4, 3);
-  if (preCount > MAX_PROMPT_TOKENS) throw new Error(`Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS}); lower k`);
+  const countTokens = (msgs: typeof messages) => msgs.reduce((n, m) => n + encoder.encode(m.content).length + 4, 3);
+  const preCount = countTokens(messages);
+  if (preCount > MAX_PROMPT_TOKENS) {
+    const message = `Prompt is ${preCount} tokens (ceiling ${MAX_PROMPT_TOKENS})`;
+    // If this search's top story fits on its own, a lower k is likely to help: a 400 the caller can act on. It is
+    // a hint, not a promise: in hybrid mode the candidate pool shrinks with k (poolSize), so a search with a lower
+    // k can rank a different story first. If the top story alone does not fit, no k helps here and only the
+    // collection's owner can fix it: a server-side 500, logged on the terminal.
+    if (countTokens(buildMessages(hits.slice(0, 1), question)) <= MAX_PROMPT_TOKENS) throw new RequestError(`${message}; a lower k may help`);
+    throw new Error(`${message}; the top story alone is too long for one prompt`);
+  }
 
   const res = await timed("chat", () =>
     openai.chat.completions.create({

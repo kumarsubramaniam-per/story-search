@@ -8,9 +8,13 @@ vi.mock("openai", () => ({
     chat = { completions: { create: chatCreate } };
   },
 }));
-vi.mock("./search.js", () => ({ search: searchMock, defaultMode: () => "vector" }));
+vi.mock("./search.js", async () => {
+  const { RequestError } = await vi.importActual<typeof import("./search.js")>("./search.js");
+  return { search: searchMock, defaultMode: () => "vector", RequestError };
+});
 
 const { askQuestion, parseCitations, NOT_FOUND } = await import("./rag.js");
+const { RequestError } = await import("./search.js");
 
 const hit = (id: string, text = `Body of ${id}.`): SearchHit => ({
   chunk_id: `story-${id}`,
@@ -201,9 +205,23 @@ describe("askQuestion", () => {
     expect(r.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0 });
   });
 
-  it("rejects an oversized prompt before calling the chat API", async () => {
-    searchMock.mockResolvedValue([hit("alpha", "word ".repeat(13_000))]);
-    await expect(askQuestion("q", 1)).rejects.toThrow(/lower k/);
+  it("rejects an over-long top story as a server-side error at any k, since no k can fix it", async () => {
+    for (const k of [1, 3]) {
+      const others = Array.from({ length: k - 1 }, (_, i) => hit(`other${i}`));
+      searchMock.mockResolvedValue([hit("alpha", "word ".repeat(13_000)), ...others]);
+      const err = await askQuestion("q", k).catch((e) => e);
+      expect(err.message, `k=${k}`).toMatch(/top story alone is too long/);
+      expect(err.message, `k=${k}`).not.toMatch(/lower k/);
+      expect(err, `k=${k}`).not.toBeInstanceOf(RequestError);
+    }
+    expect(chatCreate).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized prompt from several stories as a 400 invalid_request, before calling the chat API", async () => {
+    searchMock.mockResolvedValue([hit("alpha", "word ".repeat(7_000)), hit("beta", "word ".repeat(7_000))]);
+    const err = await askQuestion("q", 2).catch((e) => e);
+    expect(err.message).toMatch(/; a lower k may help$/);
+    expect(err).toMatchObject({ statusCode: 400, code: "invalid_request" });
     expect(chatCreate).not.toHaveBeenCalled();
   });
 

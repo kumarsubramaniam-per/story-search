@@ -85,7 +85,9 @@
           <option>1</option><option selected>3</option><option>5</option><option>10</option>
         </select>
       </label>
-      <button id="submit" class="primary" type="submit">Find stories</button>
+      <!-- Disabled until the page's script has loaded /api.js; a disabled default button also stops Enter from
+           submitting the form natively and reloading the page. -->
+      <button id="submit" class="primary" type="submit" disabled>Find stories</button>
     </div>
     <p id="mode-hint" class="hint"></p>
   </form>
@@ -97,7 +99,11 @@
   <div id="history"></div>
 </main>
 
-<script>
+<script type="module">
+  // Request building and error reading live in api.js (served at /api.js), so they can be unit-tested. It is
+  // loaded at the end of this script with a dynamic import, so a failed load can be reported on the page.
+  let callApi;
+
   // Talks only to this server (same origin); no API keys ever reach the browser.
   // History lives in the page only: it grows until you press Clear or refresh the page.
   const form = document.getElementById("form");
@@ -192,20 +198,6 @@
   clearBtn.addEventListener("click", () => { historyEl.replaceChildren(); updateHistoryUi(); });
   updateHistoryUi();
 
-  async function callApi(action, method, query, k) {
-    let res;
-    try {
-      res = action === "ask"
-        ? await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: query, k, mode: method }) })
-        : await fetch(`/search?q=${encodeURIComponent(query)}&k=${k}&mode=${method}`);
-    } catch {
-      throw new Error("Could not reach the server. Is it running? (npm run api)");
-    }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Error ${res.status}: ${body.message || body.error || "request failed"}`);
-    return body;
-  }
-
   function noMatchText(body) {
     if (body.mode === "keyword") return "No keyword matches for these words.";
     if (body.mode === "hybrid") return "No matches from either search.";
@@ -276,7 +268,7 @@
     updateHistoryUi();
 
     try {
-      const data = await callApi(action, method, query, k);
+      const data = await callApi(fetch, action, method, query, k);
       body.replaceChildren(action === "ask" ? renderAsk(data) : renderSearch(data));
     } catch (err) {
       body.replaceChildren(el("p", "error", err.message));
@@ -285,6 +277,14 @@
       submitBtn.disabled = false;
     }
   });
+
+  // Load the API helpers, then allow submitting. If they can't be loaded, say so instead of leaving a dead button.
+  try {
+    ({ callApi } = await import("/api.js"));
+    submitBtn.disabled = false;
+  } catch {
+    historyEl.prepend(el("p", "error", "Could not load the page's script (/api.js). Reload the page, or check that the server is running (npm run api)."));
+  }
 </script>
 </body>
 </html>

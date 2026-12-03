@@ -5,12 +5,117 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addToRequest,
   createLogger,
+  errorLine,
+  errorMessage,
   logFilePath,
   logRequest,
   newRequestStore,
   runInRequest,
+  scrub,
   timed,
+  toError,
 } from "./activity.js";
+
+describe("scrub", () => {
+  it("replaces every occurrence of every secret and ignores empty ones", () => {
+    expect(scrub("a sample-query and sample-query again, sample-question", ["sample-query", "", "sample-question"])).toBe(
+      "a [text] and [text] again, [text]",
+    );
+    expect(scrub("nothing secret", [])).toBe("nothing secret");
+  });
+
+  it("replaces a short secret everywhere, even inside longer words and in scripts without spaces", () => {
+    expect(scrub("cab ab", ["ab"])).toBe("c[text] [text]");
+    expect(scrub("XYZ旅行XYZ", ["旅行"])).toBe("XYZ[text]XYZ");
+    expect(scrub("price (1+1)", ["1+1"])).toBe("price ([text])"); // no regex: special characters are plain text
+  });
+
+  it("never throws, even on a lone surrogate that has no URL-encoded form", () => {
+    const secret = "\ud800 sample";
+    expect(() => scrub(`failed for ${secret}`, [secret])).not.toThrow();
+    expect(scrub(`failed for ${secret}`, [secret])).toBe("failed for [text]");
+  });
+
+  it("also replaces the trimmed secret and its form-encoded form", () => {
+    const secret = "  Sample Query ";
+    expect(scrub("backend said: q=Sample+Query&k=3", [secret])).toBe("backend said: q=[text]&k=3");
+    expect(scrub('no match for "Sample Query"', [secret])).toBe('no match for "[text]"');
+  });
+
+  it("also replaces the secret as it appears in JSON and in a URL", () => {
+    const secret = 'say "hi"\nnow & then';
+    const inJson = `request failed: ${JSON.stringify({ q: secret })}`;
+    const inUrl = `GET /search?q=${encodeURIComponent(secret)}&k=3`;
+    expect(scrub(inJson, [secret])).toBe('request failed: {"q":"[text]"}');
+    expect(scrub(inUrl, [secret])).toBe("GET /search?q=[text]&k=3");
+  });
+
+  it("replaces in one pass, so a short query never matches inside an earlier [text]", () => {
+    // The forms of "t " are "t ", "t%20", "t+" and "t"; form-by-form replacement turned [text] into [[text]ex[text]].
+    expect(scrub("Search for t failed", ["t "])).toBe("Search for [text]failed");
+    expect(scrub("text", ["t"])).toBe("[text]ex[text]"); // the message's own letters are still scrubbed
+  });
+
+  it("accepts a non-string message", () => {
+    expect(scrub(undefined, ["x"])).toBe("");
+    expect(scrub(42, ["9"])).toBe("42");
+    expect(scrub(42, ["4"])).toBe("[text]2");
+  });
+});
+
+describe("toError", () => {
+  it("keeps Errors and wraps anything else", () => {
+    const e = new TypeError("x");
+    expect(toError(e)).toBe(e);
+    expect(toError("plain").message).toBe("plain");
+    expect(toError({ code: 14 }).message).toBe('Non-error thrown: {"code":14}');
+    expect(toError(undefined).message).toBe("Non-error thrown: undefined");
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(toError(circular).message).toBe("Non-error thrown: [object Object]");
+  });
+
+  it("never throws, even for a value that neither JSON.stringify nor String can print", () => {
+    const unprintable = Object.assign(Object.create(null), { n: 1n }); // BigInt breaks JSON; no prototype breaks String
+    expect(() => toError(unprintable)).not.toThrow();
+    expect(toError(unprintable).message).toBe("Non-error thrown: [unprintable value]");
+    expect(() => scrub(unprintable, ["x"])).not.toThrow();
+  });
+
+  it("keeps the name, message, stack and code of an error-like object from another realm", async () => {
+    const vm = await import("node:vm");
+    const foreign = vm.runInNewContext('Object.assign(new TypeError("sample failure"), { code: "ESAMPLE" })');
+    expect(foreign instanceof Error).toBe(false); // a different realm's Error
+    const e = toError(foreign);
+    expect(e).toMatchObject({ name: "TypeError", message: "sample failure", code: "ESAMPLE" });
+    expect(e.stack).toBe(foreign.stack);
+  });
+});
+
+describe("errorMessage and errorLine", () => {
+  it("list an AggregateError's inner errors, after its message if it has one", () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED ::1:9200"), { code: "ECONNREFUSED" });
+    expect(errorMessage(new AggregateError([refused], ""))).toBe("(Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200)");
+    expect(errorMessage(new AggregateError([refused], "all failed"))).toBe("all failed (Error [ECONNREFUSED]: connect ECONNREFUSED ::1:9200)");
+    expect(errorMessage(new Error("plain"))).toBe("plain");
+    expect(errorLine(new TypeError("bad"))).toBe("TypeError: bad");
+  });
+
+  it("stop at a fixed depth for an AggregateError that contains itself", () => {
+    const loop = new AggregateError([], "loop");
+    loop.errors.push(loop);
+    expect(() => errorMessage(loop)).not.toThrow();
+    expect(errorMessage(loop)).toBe("loop (AggregateError: loop (AggregateError: loop (AggregateError: loop (…))))");
+  });
+
+  it("are used for the activity log's error message", () => {
+    const store = newRequestStore("r1");
+    store.error = new AggregateError([new Error("connect ECONNREFUSED 127.0.0.1:19530")], "");
+    logRequest(store, "/search", 500);
+    const rec = JSON.parse(fs.readFileSync(process.env.LOG_FILE!, "utf8").trim().split("\n").at(-1)!);
+    expect(rec.error).toEqual({ name: "AggregateError", message: "(Error: connect ECONNREFUSED 127.0.0.1:19530)" });
+  });
+});
 
 let dir: string;
 beforeEach(() => {

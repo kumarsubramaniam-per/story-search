@@ -8,6 +8,7 @@ import { askQuestion, type AskResult } from "../api/src/rag.js";
 import { search, SEARCH_MODES, type SearchMode } from "../api/src/search.js";
 import { closeEs, getEsUrl } from "../api/src/searchEs.js";
 import { milvus } from "../api/src/milvus.js";
+import { errorText } from "../web/api.js";
 
 // Usage: npm run eval -- [--mode vector|keyword|hybrid] [--compare] [--pool N] [--via direct|http] [--ask]
 //                        [--no-cache] [--api http://127.0.0.1:3000]
@@ -95,14 +96,20 @@ async function embedQuestions(qs: { question: string }[]): Promise<{ vectors: Ma
 
 // --- via http: ask the running server ----------------------------------------------------------------
 
+/** "/search: Error 400: <message>" for a failed reply, read the same way the web page reads it (web/api.js). */
+async function httpError(route: string, res: Response): Promise<Error> {
+  return new Error(`${route}: ${errorText(res.status, await res.json().catch(() => ({})))}`);
+}
+
 async function searchHttp(question: string): Promise<Hit[]> {
   let res: Response;
   try {
-    res = await fetch(`${apiUrl}/search?q=${encodeURIComponent(question)}&k=${TOP_K}&mode=${mode}`);
+    // The eval only compares story ids and scores, so it asks for snippets rather than full text.
+    res = await fetch(`${apiUrl}/search?q=${encodeURIComponent(question)}&k=${TOP_K}&mode=${mode}&view=snippet`);
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
-  if (!res.ok) throw new Error(`/search returned ${res.status}`);
+  if (!res.ok) throw await httpError("/search", res);
   return ((await res.json()) as { results: Hit[] }).results;
 }
 
@@ -117,7 +124,7 @@ async function askHttp(question: string): Promise<AskResult> {
   } catch {
     throw new Error(`Could not reach ${apiUrl}. Is the server running? Start it with: npm run api`);
   }
-  if (!res.ok) throw new Error(`/ask returned ${res.status}`);
+  if (!res.ok) throw await httpError("/ask", res);
   return (await res.json()) as AskResult;
 }
 

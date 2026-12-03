@@ -84,7 +84,7 @@ Ingest re-embeds only stories whose `content_hash` changed, so rerunning it is c
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /search?q=...&k=3&mode=vector` | Ranked stories with title, snippet and score |
+| `GET /search?q=...&k=3&mode=vector` | Ranked stories with title, full text and score; add `&view=snippet` for a short snippet instead |
 | `POST /ask` `{question, k, mode}` | Answer, cited story ids, sources, token usage |
 | `GET /` | The web page |
 | `GET /health` | Liveness check, plus which modes are available |

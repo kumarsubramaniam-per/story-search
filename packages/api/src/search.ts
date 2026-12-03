@@ -8,13 +8,18 @@ import { timed } from "./activity.js";
 export type SearchMode = "vector" | "keyword" | "hybrid";
 export const SEARCH_MODES: SearchMode[] = ["vector", "keyword", "hybrid"];
 
-/** A problem with the request itself (not a crash); the status code goes back to the caller. */
+/** Error codes in the API's error body `{error: {code, message}}` (spec §6). */
+export type ErrorCode = "invalid_request" | "mode_unavailable" | "not_found" | "forbidden_host" | "forbidden_origin" | "internal";
+
+/** A problem with the request itself (not a crash); the status code and error code go back to the caller. */
 export class RequestError extends Error {
   constructor(
     message: string,
     public statusCode = 400,
+    public code: ErrorCode = "invalid_request",
   ) {
     super(message);
+    this.name = "RequestError"; // so the activity log tells a client error from a crash ("Error")
   }
 }
 
@@ -54,7 +59,11 @@ export async function search(
   options: SearchOptions = {},
 ): Promise<SearchHit[]> {
   if ((mode === "keyword" || mode === "hybrid") && !getEsUrl()) {
-    throw new RequestError("Keyword and hybrid search need ELASTICSEARCH_URL in .env, with Elasticsearch running (npm run dev:up).");
+    throw new RequestError(
+      "Keyword and hybrid search need ELASTICSEARCH_URL in .env, with Elasticsearch running (npm run dev:up).",
+      400,
+      "mode_unavailable",
+    );
   }
   const keyword = (n: number) => timed("keyword", () => searchKeyword(query, n));
   if (mode === "keyword") return keyword(k);
