@@ -15,7 +15,7 @@ vi.mock("@zilliz/milvus2-sdk-node", () => ({
 }));
 vi.mock("./embed.js", () => ({ EMBEDDING_DIMS: 1536 }));
 
-const { withTimeout, getStoredHashes, listChunkIdsBySource, deleteChunks, upsertChunks, COLLECTION, milvus, observeStartupConnection } =
+const { withTimeout, getStoredHashes, listChunkIdsBySource, deleteChunks, upsertChunks, COLLECTION, observeStartupConnection } =
   await import("./milvus.js");
 
 describe("startup connection (Milvus down when the process starts)", () => {
@@ -32,11 +32,28 @@ describe("startup connection (Milvus down when the process starts)", () => {
     }
   });
 
-  it("keeps the connection failed, so each later call still gets the real error", async () => {
-    // The module's own client was created with a failed connection (see the mock above).
-    await expect((milvus as unknown as { connectPromise: Promise<void> }).connectPromise).rejects.toThrow("ECONNREFUSED");
+  it("leaves the connection promise as it is, so the calls that wait on it still see the real error", async () => {
+    const failed = Promise.reject(new Error("connect ECONNREFUSED"));
+    const client = { connectPromise: failed };
+    observeStartupConnection(client);
+    expect(client.connectPromise).toBe(failed); // not replaced by a resolved or different promise
+    await expect(client.connectPromise).rejects.toThrow("ECONNREFUSED");
   });
 
+  it("prints a one-line warning with the reason", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      observeStartupConnection({ connectPromise: Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:19530")) });
+      observeStartupConnection({ connectPromise: Promise.reject("not an Error") });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(warn.mock.calls).toEqual([
+        ["Milvus not reachable at startup: connect ECONNREFUSED 127.0.0.1:19530"],
+        ["Milvus not reachable at startup: not an Error"],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
   it("accepts a client with no connection promise", () => {
     expect(() => observeStartupConnection({})).not.toThrow();
   });

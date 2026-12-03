@@ -8,15 +8,19 @@ export const milvus = new MilvusClient({ address: "localhost:19530" });
 observeStartupConnection(milvus);
 
 /**
- * The SDK starts connecting in the client's constructor (`connectPromise`), and nothing awaits that promise until
- * the first Milvus call. If Milvus is down when the process starts, the promise rejects with no handler attached,
- * and Node exits on an unhandled rejection: the API server would die instead of answering 500s. Attaching a
- * handler marks it handled. The promise itself stays rejected, so every later call, which awaits it first, still
- * fails with the real error. Known limit: the SDK does not retry, so if Milvus starts after the process, Milvus
- * calls keep failing until the process is restarted.
+ * The SDK starts connecting in the client's constructor (`connectPromise`). If Milvus is down when the process
+ * starts, that promise rejects, and with no handler attached Node exits on the unhandled rejection: the API server
+ * would die right after starting. This attaches a handler that prints a one-line warning instead (the reason, such
+ * as a refused connection or a version mismatch; it holds no query text or key).
+ * The promise itself is left as it is. What that means, per the SDK 3.0.6 source: only `checkHealth`, `getVersion`,
+ * `checkCompatibility` (used by `createCollection`) and the database calls wait on it, so those keep failing until
+ * the process is restarted. `search`, `query`, `loadCollection`, `hasCollection`, `upsert` and `delete` go straight
+ * to the gRPC channel, which connects when Milvus is reachable, so the API's searches work once Milvus is up.
  */
 export function observeStartupConnection(client: { connectPromise?: Promise<unknown> }): void {
-  client.connectPromise?.catch(() => {});
+  client.connectPromise?.catch((err: unknown) => {
+    console.warn(`Milvus not reachable at startup: ${err instanceof Error ? err.message : String(err)}`);
+  });
 }
 
 // Milvus retries failed writes internally, so a storage problem shows up as a silent stall.
