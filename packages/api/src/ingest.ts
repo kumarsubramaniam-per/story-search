@@ -115,8 +115,11 @@ try {
     ms: Math.round(performance.now() - startedAt),
     ...(failure ? { error: failure } : {}),
   });
-  await milvus.closeConnection();
-  await closeEs();
+  // Close both even if one fails. A close failure is reported only when the run itself succeeded: after a failed
+  // run (such as Milvus being down), it must not replace the run's own, clearer error.
+  const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
+  const closeFailure = closed.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (closeFailure && !failure) throw closeFailure.reason;
 }
 
 type FileTally = Pick<typeof tally, "embedded" | "skipped" | "stale_deleted" | "es_indexed" | "es_stale_removed">;

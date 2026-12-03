@@ -272,6 +272,7 @@ async function runAskEval(vectors: Map<string, number[]>): Promise<void> {
   if (correct < TARGET || negCorrect < negatives.length || invalid > 0) process.exitCode = 1;
 }
 
+let evalFailed = false;
 try {
   const asking = flag("--ask");
   const toEmbed = [...questions, ...negatives]; // negatives are needed for the score-gap report too
@@ -288,7 +289,12 @@ try {
   console.log();
 
   await (compare ? runCompare(vectors) : asking ? runAskEval(vectors) : runSearchEval(vectors));
+} catch (err) {
+  evalFailed = true;
+  throw err;
 } finally {
-  await milvus.closeConnection();
-  await closeEs();
+  // Close both even if one fails; a close failure must not replace the run's own error (as in ingest.ts).
+  const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
+  const closeFailure = closed.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (closeFailure && !evalFailed) throw closeFailure.reason;
 }

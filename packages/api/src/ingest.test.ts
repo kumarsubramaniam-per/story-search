@@ -293,4 +293,19 @@ describe("activity log and cleanup", () => {
     expect(m.closeConnection).toHaveBeenCalledTimes(2);
     expect(m.closeEs).toHaveBeenCalledTimes(2);
   });
+
+  it("keeps the run's own error when closing a connection also fails, and still closes the other one", async () => {
+    files["a.md"] = story("One", "text");
+    m.waitForMilvus.mockRejectedValue(new Error("Milvus is not reachable at localhost:19530"));
+    m.closeConnection.mockRejectedValue(new Error("channel pool already closed"));
+    await expect(runIngest()).rejects.toThrow("Milvus is not reachable");
+    expect(m.closeEs).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a close failure when the run itself succeeded", async () => {
+    files["a.md"] = story("One", "text");
+    m.closeEs.mockRejectedValue(new Error("es close failed"));
+    await expect(runIngest()).rejects.toThrow("es close failed");
+    expect(m.closeConnection).toHaveBeenCalledTimes(1);
+  });
 });
