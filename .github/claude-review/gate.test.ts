@@ -94,10 +94,11 @@ describe("gate-cli.mjs, the script the workflow runs", () => {
 describe("verdict-schema.json", () => {
   const schema = JSON.parse(read(".github/claude-review/verdict-schema.json"));
 
-  it("requires the issues list the gate reads, with the fields it prints", () => {
+  it("requires the issues list the gate reads, with the fields it prints; file and line only where there is one", () => {
     expect(schema.required).toEqual(["issues"]);
     expect(schema.properties.issues.type).toBe("array");
     expect(Object.keys(schema.properties.issues.items.properties)).toEqual(["file", "line", "description", "reason"]);
+    expect(schema.properties.issues.items.required).toEqual(["description", "reason"]); // a PR-wide issue has no file
   });
 
   it("has no single quote, since the workflow wraps it in single quotes in claude_args", () => {
@@ -133,9 +134,76 @@ describe("the workflow", () => {
   it("keeps the required check's job name and gates on the verdict through env, with gate.mjs", () => {
     expect(workflow).toMatch(/^ {2}claude-review:$/m); // the main branch ruleset requires this name
     expect(workflow).toContain("REVIEW_VERDICT: ${{ steps.claude-review.outputs.structured_output }}");
-    expect(workflow).toContain("run: node .github/claude-review/gate-cli.mjs");
+    expect(workflow).toContain('run: node "$RUNNER_TEMP/claude-review/gate-cli.mjs"');
     expect(workflow).toContain("--json-schema '${{ steps.load.outputs.schema }}'");
-    expect(workflow).toContain("cat .github/claude-review/review.md");
+    expect(workflow).toMatch(/^ {4}timeout-minutes: \d+$/m); // a stuck review must not hold the check for 6 hours
+  });
+
+  it("takes the files that judge a pull request from its base commit, never from the pull request", () => {
+    expect(workflow).toContain("ref: ${{ github.event.pull_request.base.sha }}");
+    expect(workflow).toContain("sparse-checkout: .github/claude-review");
+    expect(workflow).not.toMatch(/(cat|node|jq[^\n]*) \.github\/claude-review\//); // the pull request's own copies
+  });
+
+  describe("the load step's script", () => {
+    // The step's `run:` block, as GitHub runs it (bash -e), on a sample workspace holding a base checkout.
+    const lines = workflow.split("\n");
+    const start = lines.findIndex((l) => l.includes("- name: Load the review prompt and verdict schema"));
+    const runAt = lines.findIndex((l, i) => i > start && l.trim() === "run: |");
+    const body: string[] = [];
+    for (const l of lines.slice(runAt + 1)) {
+      if (!l.startsWith(" ".repeat(10))) break;
+      body.push(l.slice(10));
+    }
+    const script = body.join("\n");
+
+    const runLoad = (breakSchema = false) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "load-test-"));
+      const work = path.join(tmp, "work");
+      const runnerTemp = path.join(tmp, "runner");
+      fs.mkdirSync(runnerTemp);
+      fs.cpSync(here, path.join(work, "base/.github/claude-review"), { recursive: true });
+      if (breakSchema) fs.writeFileSync(path.join(work, "base/.github/claude-review/verdict-schema.json"), '{"type": "object",');
+      const outFile = path.join(tmp, "output");
+      fs.writeFileSync(outFile, "");
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        cwd: work,
+        env: { PATH: process.env.PATH, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: outFile, PR_PATH: "sample/repo/pull/7" },
+        encoding: "utf8",
+      });
+      return { tmp, work, runnerTemp, result, output: fs.readFileSync(outFile, "utf8") };
+    };
+
+    it("outputs the base copy's prompt and one-line schema, and moves the files out of the workspace", () => {
+      const { tmp, work, runnerTemp, result, output } = runLoad();
+      try {
+        expect(body.length).toBeGreaterThan(5);
+        expect(result.status, result.stderr).toBe(0);
+        const [, eof] = output.match(/^prompt<<(EOF_[0-9a-f]{32})\n/) ?? [];
+        expect(eof).toBeDefined();
+        expect(output).toContain(`prompt<<${eof}\nPull request to review: sample/repo/pull/7\n\n${read(".github/claude-review/review.md")}`);
+        expect(output.endsWith(`${eof}\nschema=${JSON.stringify(JSON.parse(read(".github/claude-review/verdict-schema.json")))}\n`)).toBe(true);
+        expect(fs.existsSync(path.join(work, "base"))).toBe(false);
+        // The gate then runs from the copy, and still judges.
+        const gate = spawnSync(process.execPath, [path.join(runnerTemp, "claude-review/gate-cli.mjs")], {
+          env: { PATH: process.env.PATH, REVIEW_VERDICT: JSON.stringify({ issues: [issue] }) },
+          encoding: "utf8",
+        });
+        expect(gate.status).toBe(1);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it("fails on a broken schema instead of passing an empty one on", () => {
+      const { tmp, result, output } = runLoad(true);
+      try {
+        expect(result.status).not.toBe(0);
+        expect(output).toBe("");
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 
   it("never deletes or edits comments itself", () => {

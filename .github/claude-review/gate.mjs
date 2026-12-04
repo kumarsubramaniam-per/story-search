@@ -5,17 +5,18 @@
 
 /**
  * Judges the review's verdict. Passes only when it is a well-formed verdict with no issues. An empty or malformed
- * verdict fails: the action leaves it empty when it skipped the review (for example on a fork, or when this
- * workflow differs from the one on main), and passing then would pass a pull request nobody reviewed.
+ * verdict fails: the action leaves it empty when it skipped the review (for example when this workflow differs
+ * from the one on main), and passing then would pass a pull request nobody reviewed.
  * @param {string | undefined} raw the action's structured_output (a JSON string)
  * @returns {{ pass: boolean, lines: string[] }} the result and what to print: plain lines, or ::error:: commands
  */
 export function judge(raw) {
   if (!raw || !raw.trim()) {
     return fail(
-      "The review returned no verdict, so there is nothing to trust. The action leaves it empty when it did not run " +
-        "the review: on a pull request from a fork, or one that changes this workflow (the action only runs the " +
-        "workflow as it is on main). See the review step's log; review locally (/code-review), then bypass.",
+      "The review returned no verdict, so there is nothing to trust. The action leaves it empty when it did not " +
+        "run the review, for example on a pull request that changes this workflow (the action only runs the workflow " +
+        "as it is on main). See the review step's log for the reason; if it cannot run here, review locally " +
+        "(/code-review), then bypass.",
     );
   }
   let verdict;

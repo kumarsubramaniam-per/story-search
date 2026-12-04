@@ -74,7 +74,7 @@ To do this, follow these steps precisely:
 
    **IMPORTANT: Only post ONE comment per unique issue. Do not post duplicate comments.** If an earlier review comment on this pull request already reports the same issue at the same place, you may skip posting it again, but it still goes in the verdict (step 9).
 
-9. Finish with the structured verdict: `issues` is the list of high signal issues from step 5, each with the file path, the line (if there is one), a brief description and the reason it was flagged; an empty list if none were found. List every one of them, including any you did not post again in step 8. The workflow passes or fails the pull request on this list alone, so it must match your findings exactly.
+9. Finish with the structured verdict: `issues` is the list of high signal issues from step 5, each with a brief description, the reason it was flagged, and the file path and line when the issue is about a particular place (leave them out for an issue about the pull request as a whole, such as missing tests); an empty list if none were found. List every one of them, including any you did not post again in step 8. The workflow passes or fails the pull request on this list alone, so it must match your findings exactly.
 
 Use this list when evaluating issues in Steps 3 and 4 (these are false positives, do NOT flag):
 

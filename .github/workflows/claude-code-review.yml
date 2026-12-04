@@ -20,6 +20,8 @@ jobs:
     # passing, but GitHub does not merge a draft.)
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    # A stuck review fails after this rather than holding the required check for GitHub's default 6 hours.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
@@ -33,21 +35,42 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # The prompt, with a first line naming the pull request, and the verdict schema as one line for claude_args.
-      # The heredoc delimiter is random, so no line of the prompt can end the value early.
+      # The files that judge a pull request (.github/claude-review: the prompt, the verdict schema, the gate) come
+      # from its base commit, never from the pull request, so a pull request that breaks one of them by mistake is
+      # still judged by the working version; the change takes effect once it merges, and its own tests run locally
+      # (npm test). The workflow file itself is already the base branch's: the review action refuses to run a
+      # workflow that differs from the one on main. This guards against mistakes, not against someone with push
+      # access, who can change the workflow (spec §11).
+      - name: Checkout the review files from the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          sparse-checkout: .github/claude-review
+          persist-credentials: false
+
+      # Moves the base branch's review files out of the workspace (so the reviewer sees only the pull request's own
+      # files), then outputs the prompt, with a first line naming the pull request, and the verdict schema as one
+      # line for claude_args. The schema is read as its own statement, so a broken schema fails this step (inside
+      # echo's arguments its failure would be lost). The heredoc delimiter is random, so no line of the prompt can
+      # end the value early.
       - name: Load the review prompt and verdict schema
         id: load
         env:
           PR_PATH: ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
         run: |
+          dir="$RUNNER_TEMP/claude-review"
+          cp -R base/.github/claude-review "$dir"
+          rm -rf base
+          schema=$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))))' "$dir/verdict-schema.json")
           eof="EOF_$(openssl rand -hex 16)"
           {
             echo "prompt<<$eof"
             echo "Pull request to review: $PR_PATH"
             echo
-            cat .github/claude-review/review.md
+            cat "$dir/review.md"
             echo "$eof"
-            echo "schema=$(jq -c . .github/claude-review/verdict-schema.json)"
+            echo "schema=$schema"
           } >> "$GITHUB_OUTPUT"
 
       - name: Run Claude Code Review
@@ -71,10 +94,10 @@ jobs:
           # or https://code.claude.com/docs/en/cli-reference for available options
 
       # Gate: the review step succeeds whatever it finds, so this step turns its verdict into a pass or fail
-      # (.github/claude-review/gate-cli.mjs): pass only on a well-formed verdict with no issues; fail on issues and
-      # on a missing or malformed verdict. The verdict goes through env, never ${{ }} in the script, since it is
-      # the model's text.
+      # (gate-cli.mjs, from the base branch's copy loaded above): pass only on a well-formed verdict with no issues;
+      # fail on issues and on a missing or malformed verdict. The verdict goes through env, never ${{ }} in the
+      # script, since it is the model's text.
       - name: Gate on the review's verdict
         env:
           REVIEW_VERDICT: ${{ steps.claude-review.outputs.structured_output }}
-        run: node .github/claude-review/gate-cli.mjs
+        run: node "$RUNNER_TEMP/claude-review/gate-cli.mjs"

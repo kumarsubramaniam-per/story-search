@@ -8,7 +8,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["file", "description", "reason"],
+        "required": ["description", "reason"],
         "properties": {
           "file": { "type": "string" },
           "line": { "type": "integer" },
