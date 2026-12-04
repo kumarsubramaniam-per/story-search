@@ -126,6 +126,10 @@ describe("review.md", () => {
     expect(prompt).not.toMatch(/issue found in the previous step by agents 3 and 4/);
   });
 
+  it("posts issues about the whole pull request as a comment, since they have no place for an inline one", () => {
+    expect(prompt).toMatch(/An issue about the pull request as a whole[^\n]*Post all such issues together in one comment using `gh pr comment`/);
+  });
+
   it("ends with the structured verdict and keeps the plugin's attribution", () => {
     expect(prompt).toContain("Finish with the structured verdict");
     expect(prompt).toContain("anthropics/claude-plugins-official");

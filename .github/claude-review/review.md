@@ -12,6 +12,8 @@ Changes made for story-search's CI review (spec §11):
   agents), which read literally would drop every CLAUDE.md issue in step 5, and the verdict now decides the check.
 - Added the final structured verdict (the `issues` list, checked against verdict-schema.json), which the workflow's
   gate reads instead of the comments.
+- Step 8 posts issues about the pull request as a whole, which have no place for an inline comment, as one
+  `gh pr comment`, so every issue that fails the check is visible on the pull request.
 - Removed the YAML front matter: this is a prompt the workflow passes to the action, not a slash command; the
   workflow sets the allowed tools.
 The workflow prepends a line naming the pull request to review.
@@ -71,6 +73,8 @@ To do this, follow these steps precisely:
    - For small, self-contained fixes, include a committable suggestion block
    - For larger fixes (6+ lines, structural changes, or changes spanning multiple locations), describe the issue and suggested fix without a suggestion block
    - Never post a committable suggestion UNLESS committing the suggestion fixes the issue entirely. If follow up steps are required, do not leave a committable suggestion.
+
+   An issue about the pull request as a whole (one with no file and line to attach an inline comment to, such as missing tests) cannot be posted inline. Post all such issues together in one comment using `gh pr comment` with `--body`, headed `## Code review` and listing each issue with a brief description and the reason it was flagged.
 
    **IMPORTANT: Only post ONE comment per unique issue. Do not post duplicate comments.** If an earlier review comment on this pull request already reports the same issue at the same place, you may skip posting it again, but it still goes in the verdict (step 9).
 
