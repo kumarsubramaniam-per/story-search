@@ -44,10 +44,16 @@ describe("judge", () => {
     ]);
   });
 
-  it("still fails, with placeholders, on issues with missing or odd fields", () => {
-    const result = judge(JSON.stringify({ issues: [{}, null, { file: ["x"], description: 7 }] }));
+  it("still fails, with a placeholder, on issues with missing or odd fields", () => {
+    const result = judge(JSON.stringify({ issues: [{}, null, { file: ["x"], line: 3, description: 7 }] }));
     expect(result.pass).toBe(false);
-    expect(result.lines.slice(1)).toEqual(["::error::(no file): (no description)", "::error::(no file): (no description)", "::error::(no file): 7"]);
+    expect(result.lines.slice(1)).toEqual(["::error::(no description)", "::error::(no description)", "::error::7"]);
+  });
+
+  it("prints an issue about the whole pull request without a file", () => {
+    const result = judge(JSON.stringify({ issues: [{ description: "New logic without tests", reason: "CLAUDE.md adherence" }] }));
+    expect(result.pass).toBe(false);
+    expect(result.lines[1]).toBe("::error::New logic without tests (CLAUDE.md adherence)");
   });
 });
 

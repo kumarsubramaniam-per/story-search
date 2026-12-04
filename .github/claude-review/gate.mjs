@@ -38,12 +38,17 @@ export function judge(raw) {
   };
 }
 
-/** One issue as text: "file:line: description (reason)", tolerating missing or odd fields. */
+/**
+ * One issue as text: "file:line: description (reason)", tolerating missing or odd fields. An issue about the pull
+ * request as a whole has no file (verdict-schema.json), so it is just "description (reason)"; a line without a file
+ * is left out too.
+ */
 function describe(issue) {
   const field = (value) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
-  const where = [field(issue?.file) || "(no file)", field(issue?.line)].filter(Boolean).join(":");
+  const file = field(issue?.file);
+  const where = file ? [file, field(issue?.line)].filter(Boolean).join(":") + ": " : "";
   const reason = field(issue?.reason);
-  return `${where}: ${field(issue?.description) || "(no description)"}${reason ? ` (${reason})` : ""}`;
+  return `${where}${field(issue?.description) || "(no description)"}${reason ? ` (${reason})` : ""}`;
 }
 
 /** A failed result with one error. */
