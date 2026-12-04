@@ -3,6 +3,10 @@ import { getMinScore } from "./searchMilvus.js";
 import { availableModes, defaultMode } from "./search.js";
 import { logEvent } from "./activity.js";
 import { buildApp } from "./app.js";
+import { observeStartupConnection } from "./milvus.js";
+
+// If Milvus is down, stay up (searches answer 500 until it is reachable) and warn, instead of exiting.
+observeStartupConnection();
 
 const app = buildApp();
 
@@ -17,5 +21,14 @@ logEvent("server_start", {
 
 // Close on Ctrl-C or a kill, so the connections shut down cleanly and the stop is logged.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => void app.close().then(() => process.exit(0)));
+  process.once(signal, () =>
+    void app.close().then(
+      () => process.exit(0),
+      (err: unknown) => {
+        // Never end Ctrl-C in an unhandled rejection: report it and exit with an error code.
+        console.error("Shutdown failed:", err);
+        process.exit(1);
+      },
+    ),
+  );
 }

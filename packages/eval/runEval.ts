@@ -6,8 +6,8 @@ import { embedTexts, EMBEDDING_MODEL } from "../api/src/embed.js";
 import { searchByVector, getMinScore } from "../api/src/searchMilvus.js";
 import { askQuestion, type AskResult } from "../api/src/rag.js";
 import { search, SEARCH_MODES, type SearchMode } from "../api/src/search.js";
-import { closeEs, getEsUrl } from "../api/src/searchEs.js";
-import { milvus } from "../api/src/milvus.js";
+import { closeEs, getEsUrl, pingEs } from "../api/src/searchEs.js";
+import { milvus, milvusReadiness } from "../api/src/milvus.js";
 import { errorText } from "../web/api.js";
 
 // Usage: npm run eval -- [--mode vector|keyword|hybrid] [--compare] [--pool N] [--via direct|http] [--ask]
@@ -40,8 +40,15 @@ if (pool !== undefined && (!Number.isInteger(pool) || pool < 1)) throw new Error
 if (pool !== undefined && via !== "direct") throw new Error("--pool needs --via direct");
 if (compare && via !== "direct") throw new Error("--compare needs --via direct");
 if (compare && !getEsUrl()) throw new Error("--compare needs ELASTICSEARCH_URL in .env, with Elasticsearch running");
+if (via === "direct" && mode !== "vector" && !getEsUrl()) throw new Error(`--mode ${mode} needs ELASTICSEARCH_URL in .env, with Elasticsearch running`);
 // Keyword search needs no query vectors, so only vector and hybrid mode embed the questions (and use the cache).
 const needsVectors = via === "direct" && (mode === "vector" || mode === "hybrid" || compare);
+// In-process vector or hybrid search needs Milvus; check it before embedding any question (a paid call). Watching
+// starts here, so a failed startup connection can't crash the run at a random point.
+const waitForMilvus = milvusReadiness();
+const needsMilvus = via === "direct" && (mode !== "keyword" || compare);
+// Keyword and hybrid search (and --compare) need Elasticsearch; check it before embedding too.
+const needsEs = via === "direct" && (mode !== "vector" || compare);
 
 const storiesDir = process.env.STORIES_DIR;
 if (!storiesDir) throw new Error("STORIES_DIR is not set in .env");
@@ -273,6 +280,8 @@ try {
   const toEmbed = [...questions, ...negatives]; // negatives are needed for the score-gap report too
   let vectors = new Map<string, number[]>();
   let note = via === "http" ? "embedded server-side, no cache" : "no query embeddings needed";
+  if (needsMilvus) await waitForMilvus();
+  if (needsEs) await pingEs();
   if (needsVectors) ({ vectors, note } = await embedQuestions(toEmbed));
 
   console.log(
@@ -284,6 +293,12 @@ try {
 
   await (compare ? runCompare(vectors) : asking ? runAskEval(vectors) : runSearchEval(vectors));
 } finally {
-  await milvus.closeConnection();
-  await closeEs();
+  // Close both even if one fails; a close failure is only a warning and never changes the run's result (as in ingest.ts).
+  const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
+  closed.forEach((result, i) => {
+    if (result.status === "rejected") {
+      const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      console.warn(`Closing ${i === 0 ? "Milvus" : "Elasticsearch"} failed: ${reason}`);
+    }
+  });
 }

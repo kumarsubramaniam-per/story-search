@@ -10,8 +10,13 @@ import {
   listChunkIdsBySource,
   deleteChunks,
   milvus,
+  milvusReadiness,
 } from "./milvus.js";
 import { getEsUrl, pingEs, ensureEsIndex, indexChunks, deleteStaleEs, closeEs } from "./searchEs.js";
+
+// Watch Milvus's startup connection from the start, so a failed one can't crash the run at a random point; it is
+// awaited below, before the first drop, create or embedding call. A dry run never needs Milvus and never awaits it.
+const waitForMilvus = milvusReadiness();
 
 // Usage: tsx src/ingest.ts [--dry-run] [--rebuild] [--batch-size N]
 //   --dry-run     parse and chunk only; no OpenAI or Milvus calls
@@ -53,11 +58,17 @@ const esEnabled = getEsUrl() !== null;
 // Totals for the activity log (spec §8): counts and numbers only, no titles or text.
 const startedAt = performance.now();
 const tally = { stories: 0, embedded: 0, skipped: 0, stale_deleted: 0, es_indexed: 0, es_stale_removed: 0 };
-let failure: string | undefined;
+let failure: string | undefined; // the error's name, for the log only
 
 try {
   if (!dryRun) {
-    // Check Elasticsearch first, so an outage stops the run before any paid embedding call.
+    // Check Milvus's connection, then Elasticsearch, before the first destructive or paid step, so a store that is
+    // down stops the run before anything is dropped. These checks can't rule out a later failure: with --rebuild,
+    // a Milvus that connects but then fails to set up its collection fails after the Elasticsearch index was
+    // dropped and recreated, leaving it empty. That order is deliberate (spec §11): an empty Elasticsearch index
+    // is refilled for free by the next successful ingest, while the reverse order could leave Milvus empty, and
+    // refilling Milvus means paying to re-embed every story.
+    await waitForMilvus();
     if (esEnabled) {
       await pingEs();
       await ensureEsIndex(rebuild);
@@ -96,7 +107,9 @@ try {
   if (tally.stories === 0) throw new Error("No stories found in any file; check STORY_HEADER_PATTERN");
   if (dryRun) console.log("Dry run: no API or Milvus calls made.");
 } catch (err) {
-  failure = (err as Error).name; // the message can hold a story title, so only the name is logged
+  // The message can hold a story title, so only the name is logged. Not everything thrown is an Error (the Milvus
+  // SDK's createCollection throws a plain status object), so anything else is logged as "NonError".
+  failure = err instanceof Error ? err.name : "NonError";
   throw err;
 } finally {
   logEvent("ingest", {
@@ -108,8 +121,15 @@ try {
     ms: Math.round(performance.now() - startedAt),
     ...(failure ? { error: failure } : {}),
   });
-  await milvus.closeConnection();
-  await closeEs();
+  // Close both even if one fails. Closing connections at exit does not decide whether the run worked, so a close
+  // failure is only a warning: it never replaces the run's own error, and never fails a run that succeeded.
+  const closed = await Promise.allSettled([milvus.closeConnection(), closeEs()]);
+  closed.forEach((result, i) => {
+    if (result.status === "rejected") {
+      const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      console.warn(`Closing ${i === 0 ? "Milvus" : "Elasticsearch"} failed: ${reason}`);
+    }
+  });
 }
 
 type FileTally = Pick<typeof tally, "embedded" | "skipped" | "stale_deleted" | "es_indexed" | "es_stale_removed">;

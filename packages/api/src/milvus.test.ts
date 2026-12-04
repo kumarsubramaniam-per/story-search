@@ -7,12 +7,105 @@ vi.mock("@zilliz/milvus2-sdk-node", () => ({
     query = c.query;
     delete = c.delete;
     upsert = c.upsert;
+    // A healthy connection: importing milvus.js attaches nothing to it (each program does, see below).
+    connectPromise = Promise.resolve();
   },
   DataType: {},
 }));
 vi.mock("./embed.js", () => ({ EMBEDDING_DIMS: 1536 }));
 
-const { withTimeout, getStoredHashes, listChunkIdsBySource, deleteChunks, upsertChunks, COLLECTION } = await import("./milvus.js");
+const {
+  withTimeout,
+  getStoredHashes,
+  listChunkIdsBySource,
+  deleteChunks,
+  upsertChunks,
+  COLLECTION,
+  observeStartupConnection,
+  milvusReadiness,
+} = await import("./milvus.js");
+
+const refused = () => Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:19530"));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10)); // long enough for Node to flag unhandled rejections
+
+/** Runs `fn` and returns how many unhandled rejections Node reported meanwhile. */
+async function unhandledDuring(fn: () => Promise<void>): Promise<number> {
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  try {
+    await fn();
+    await tick();
+    return unhandled.mock.calls.length;
+  } finally {
+    process.off("unhandledRejection", unhandled);
+  }
+}
+
+describe("observeStartupConnection (API server, Milvus down at startup)", () => {
+  // The warnings it prints are expected here; keep them out of the test output.
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("does not leave the failed connection unhandled, so the process keeps running", async () => {
+    expect(await unhandledDuring(async () => observeStartupConnection({ connectPromise: refused() }))).toBe(0);
+  });
+
+  it("leaves the connection promise as it is, so the calls that wait on it still see the real error", async () => {
+    const failed = refused();
+    const client = { connectPromise: failed };
+    observeStartupConnection(client);
+    expect(client.connectPromise).toBe(failed); // not replaced by a resolved or different promise
+    await expect(client.connectPromise).rejects.toThrow("ECONNREFUSED");
+  });
+
+  it("prints a one-line warning with the reason", async () => {
+    observeStartupConnection({ connectPromise: refused() });
+    observeStartupConnection({ connectPromise: Promise.reject("not an Error") });
+    await tick();
+    expect(warn.mock.calls).toEqual([
+      ["Milvus not reachable at startup: connect ECONNREFUSED 127.0.0.1:19530"],
+      ["Milvus not reachable at startup: not an Error"],
+    ]);
+  });
+
+  it("does nothing for a healthy connection or a client with none", async () => {
+    observeStartupConnection({ connectPromise: Promise.resolve() });
+    expect(() => observeStartupConnection({})).not.toThrow();
+    await tick();
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("milvusReadiness (ingest and eval)", () => {
+  it("watches the connection silently from the start, so a failure is never unhandled, even if never awaited", async () => {
+    const warn = vi.spyOn(console, "warn");
+    try {
+      expect(await unhandledDuring(async () => void milvusReadiness({ connectPromise: refused() }))).toBe(0); // a dry run
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("throws a clear error, every time it is awaited, if the connection failed", async () => {
+    const waitForMilvus = milvusReadiness({ connectPromise: refused() });
+    const expected = "Milvus is not reachable at localhost:19530 (connect ECONNREFUSED 127.0.0.1:19530). Start it with ./scripts/dev-up.sh";
+    await expect(waitForMilvus()).rejects.toThrow(expected);
+    await expect(waitForMilvus()).rejects.toThrow(expected);
+  });
+
+  it("resolves once the connection is up, waiting for it if it is still being made", async () => {
+    let connect!: () => void;
+    const waitForMilvus = milvusReadiness({ connectPromise: new Promise<void>((resolve) => (connect = resolve)) });
+    const waited = waitForMilvus();
+    connect();
+    await expect(waited).resolves.toBeUndefined();
+    await expect(milvusReadiness({})()).resolves.toBeUndefined(); // no connection promise: nothing to wait for
+  });
+});
 
 beforeEach(() => {
   for (const fn of Object.values(c)) fn.mockReset();

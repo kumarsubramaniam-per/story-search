@@ -4,7 +4,42 @@ import { EMBEDDING_DIMS } from "./embed.js";
 
 export const COLLECTION = "stories";
 
-export const milvus = new MilvusClient({ address: "localhost:19530" });
+const MILVUS_ADDRESS = "localhost:19530";
+export const milvus = new MilvusClient({ address: MILVUS_ADDRESS });
+
+// The SDK starts connecting in the client's constructor (`connectPromise`). If Milvus is down, that promise
+// rejects, and with no handler attached Node exits on the unhandled rejection. Each program decides what a failed
+// start means for it, so nothing is attached here, on import:
+// - the API server stays up and warns (observeStartupConnection, called in server.ts);
+// - ingest and the eval stop before doing anything destructive or paid (milvusReadiness).
+// The promise itself is never replaced. Per the SDK 3.0.6 source, only `checkHealth`, `getVersion`,
+// `checkCompatibility` (used by `createCollection`) and the database calls wait on it, so those keep failing until
+// the process restarts. `search`, `query`, `loadCollection`, `hasCollection`, `upsert` and `delete` go straight to
+// the gRPC channel, which connects once Milvus is reachable (after gRPC's reconnect backoff, up to about two minutes).
+type ConnectingClient = { connectPromise?: Promise<unknown> };
+const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** For the API server: a failed start prints a one-line warning (no query text or key in it) instead of exiting. */
+export function observeStartupConnection(client: ConnectingClient = milvus): void {
+  client.connectPromise?.catch((err: unknown) => console.warn(`Milvus not reachable at startup: ${reason(err)}`));
+}
+
+/**
+ * For ingest and the eval: starts watching the startup connection now, silently, so its failure is never
+ * unhandled, and returns a function to await before the first step that needs Milvus. That function throws a clear
+ * error if the connection failed, so the program stops before dropping, creating or paying for anything.
+ * A program that never needs Milvus (a dry run) just never calls it.
+ */
+export function milvusReadiness(client: ConnectingClient = milvus): () => Promise<void> {
+  const failure = Promise.resolve(client.connectPromise).then(
+    () => null,
+    (err: unknown) => err,
+  );
+  return async () => {
+    const err = await failure;
+    if (err !== null) throw new Error(`Milvus is not reachable at ${MILVUS_ADDRESS} (${reason(err)}). Start it with ./scripts/dev-up.sh`);
+  };
+}
 
 // Milvus retries failed writes internally, so a storage problem shows up as a silent stall.
 // Fail loudly instead (this happened once when the data folder sat inside iCloud-synced ~/Documents).
