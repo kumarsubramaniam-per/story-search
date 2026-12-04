@@ -1,4 +1,4 @@
-# Story Search — Spec (v1.7)
+# Story Search — Spec (v1.8)
 
 *Status: milestones 1–10 are built (see §9). §§3–8 and 10 describe what is built.*
 
@@ -160,7 +160,7 @@ story-search/              # monorepo (npm workspaces)
   .gitignore               # .env, volumes/ (Milvus data), node_modules/, logs/
   logs/                    # activity.log (and activity.log.1), git-ignored; created on first write
   .github/workflows/       # claude.yml (@claude mentions) and claude-code-review.yml (PR review, with a pass/fail gate on its verdict)
-  .github/claude-review/   # the CI review: review.md (prompt adapted from Anthropic's code-review plugin; LICENSE is its Apache-2.0 licence), verdict-schema.json, gate.mjs (pass/fail on the verdict), gate-cli.mjs (the script the workflow runs) and gate.test.ts
+  .github/claude-review/   # the CI review: review.md (prompt adapted from Anthropic's code-review plugin; LICENSE is its Apache-2.0 licence), verdict-schema.json, gate.mjs (pass/fail on the verdict), gate.d.mts (its types), gate-cli.mjs (the script the workflow runs) and gate.test.ts
   docker-compose.yml       # Milvus Standalone (etcd, minio, standalone) and Elasticsearch
   scripts/
     dev-up.sh              # start Docker Desktop + Milvus + Elasticsearch, wait until healthy
