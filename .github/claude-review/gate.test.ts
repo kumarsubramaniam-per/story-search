@@ -157,13 +157,17 @@ describe("the workflow", () => {
     }
     const script = body.join("\n");
 
-    const runLoad = (breakSchema = false) => {
+    const runLoad = (breakSchema = false, dropFinalNewline = false) => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "load-test-"));
       const work = path.join(tmp, "work");
       const runnerTemp = path.join(tmp, "runner");
       fs.mkdirSync(runnerTemp);
       fs.cpSync(here, path.join(work, "base/.github/claude-review"), { recursive: true });
       if (breakSchema) fs.writeFileSync(path.join(work, "base/.github/claude-review/verdict-schema.json"), '{"type": "object",');
+      if (dropFinalNewline) {
+        const prompt = path.join(work, "base/.github/claude-review/review.md");
+        fs.writeFileSync(prompt, fs.readFileSync(prompt, "utf8").replace(/\n+$/, ""));
+      }
       const outFile = path.join(tmp, "output");
       fs.writeFileSync(outFile, "");
       const result = spawnSync("bash", ["-e", "-c", script], {
@@ -190,6 +194,22 @@ describe("the workflow", () => {
           encoding: "utf8",
         });
         expect(gate.status).toBe(1);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps the delimiter on its own line when review.md does not end with a line break", () => {
+      const { tmp, result, output } = runLoad(false, true);
+      try {
+        expect(result.status, result.stderr).toBe(0);
+        // How GitHub reads the file: the prompt value ends at the first line that is exactly the delimiter.
+        const lines = output.split("\n");
+        const eof = lines[0].replace(/^prompt<</, "");
+        const end = lines.indexOf(eof);
+        expect(end).toBeGreaterThan(1);
+        expect(lines.slice(1, end).join("\n").trimEnd()).toBe(`Pull request to review: sample/repo/pull/7\n\n${read(".github/claude-review/review.md").trimEnd()}`);
+        expect(lines[end + 1]).toMatch(/^schema=\{/);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

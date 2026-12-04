@@ -53,7 +53,8 @@ jobs:
       # files), then outputs the prompt, with a first line naming the pull request, and the verdict schema as one
       # line for claude_args. The schema is read as its own statement, so a broken schema fails this step (inside
       # echo's arguments its failure would be lost). The heredoc delimiter is random, so no line of the prompt can
-      # end the value early.
+      # end the value early, and is printed after a line break of its own, so it stays on its own line even if
+      # review.md does not end with one (GitHub would not find it otherwise, and every review would fail).
       - name: Load the review prompt and verdict schema
         id: load
         env:
@@ -69,7 +70,7 @@ jobs:
             echo "Pull request to review: $PR_PATH"
             echo
             cat "$dir/review.md"
-            echo "$eof"
+            printf '\n%s\n' "$eof"
             echo "schema=$schema"
           } >> "$GITHUB_OUTPUT"
 
