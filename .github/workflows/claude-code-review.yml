@@ -1,82 +1,78 @@
 name: Claude Code Review
 
+# Reviews every push to a pull request and passes or fails the required `claude-review` check on the review's
+# structured verdict (spec §11). The review prompt is .github/claude-review/review.md, adapted from Anthropic's
+# `code-review` plugin so that it reviews every push (the plugin reviews a pull request only once) and ends with a
+# verdict the gate reads. Its comments on the pull request are for people and are never deleted or parsed.
+
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+
+# One review per pull request at a time: a new push cancels the review of the previous one.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   claude-review:
-    # Optional: Filter by PR author
-    # if: |
-    #   github.event.pull_request.user.login == 'external-contributor' ||
-    #   github.event.pull_request.user.login == 'new-developer' ||
-    #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
-
+    # Drafts are not reviewed; marking one ready for review runs the review. (A skipped required check counts as
+    # passing, but GitHub does not merge a draft.)
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
+      id-token: write # the action exchanges it for its GitHub App token, which posts the review's comments
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          persist-credentials: false
 
-      # The gate below only counts comments the bot posts during this run, never ones left by an earlier push.
-      - name: Record start time
-        run: echo "REVIEW_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      # The prompt, with a first line naming the pull request, and the verdict schema as one line for claude_args.
+      # The heredoc delimiter is random, so no line of the prompt can end the value early.
+      - name: Load the review prompt and verdict schema
+        id: load
+        env:
+          PR_PATH: ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
+        run: |
+          eof="EOF_$(openssl rand -hex 16)"
+          {
+            echo "prompt<<$eof"
+            echo "Pull request to review: $PR_PATH"
+            echo
+            cat .github/claude-review/review.md
+            echo "$eof"
+            echo "schema=$(jq -c . .github/claude-review/verdict-schema.json)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run Claude Code Review
         id: claude-review
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
-          plugins: 'code-review@claude-code-plugins'
-          prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
-          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
+          prompt: ${{ steps.load.outputs.prompt }}
+          # --json-schema: the review ends with a verdict of this shape, returned as the structured_output output.
+          # The tools are the ones the plugin's command declares: reading the pull request and posting comments
+          # (`gh pr comment` for the "No issues found" comment, the inline tool for findings). Posting a file's
+          # contents (--body-file, -F) is denied; deny rules win over allow rules. These rules are defence in
+          # depth, not a security boundary: a reviewer that reads untrusted pull request text can be steered.
+          claude_args: >-
+            --json-schema '${{ steps.load.outputs.schema }}'
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*)"
+            --disallowedTools "Bash(gh pr comment *--body-file*),Bash(gh pr comment *-F*)"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
 
-      # Gate: the review step above succeeds whenever it runs, whatever it finds, so this step turns the result
-      # into a pass or fail. Pass only on a fresh "No issues found" comment from the bot. Fail on inline findings,
-      # on any other fresh bot comment, and on silence (silence cannot be told from "did not review").
-      - name: Gate on review findings
+      # Gate: the review step succeeds whatever it finds, so this step turns its verdict into a pass or fail
+      # (.github/claude-review/gate.mjs): pass only on a well-formed verdict with no issues; fail on issues and on a
+      # missing or malformed verdict. The verdict goes through env, never ${{ }} in the script, since it is the
+      # model's text.
+      - name: Gate on the review's verdict
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          BOT: claude[bot]
-        run: |
-          fresh() { # fresh <api path>: the bot's comments created since this run started, as JSON lines
-            gh api --paginate "repos/$REPO/$1" --jq ".[] | select(.user.login == \"$BOT\" and .created_at >= \"$REVIEW_STARTED_AT\")"
-          }
-          for attempt in 1 2 3; do
-            inline=$(fresh "pulls/$PR/comments")
-            summary=$(fresh "issues/$PR/comments")
-            [ -n "$inline$summary" ] && break
-            echo "No review comment yet (attempt $attempt of 3); waiting 10s"
-            sleep 10
-          done
-
-          if [ -n "$inline" ]; then
-            echo "::error::The review left inline findings on this pull request."
-            exit 1
-          elif [ -z "$summary" ]; then
-            echo "::error::The review posted no comment, so there is no verdict to trust. Re-run the job."
-            exit 1
-          elif echo "$summary" | jq -e -s 'all(.[]; .body | test("No issues found"))' > /dev/null; then
-            echo "The review found no issues."
-          else
-            echo "::error::The review posted a comment that is not a clean verdict. Read it on the pull request."
-            exit 1
-          fi
+          REVIEW_VERDICT: ${{ steps.claude-review.outputs.structured_output }}
+        run: node .github/claude-review/gate.mjs
