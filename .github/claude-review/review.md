@@ -8,6 +8,8 @@ Changes made for story-search's CI review (spec §11):
   was a draft, closed, or judged trivial): every push gets a full review, and the workflow skips drafts itself.
 - The review always comments (there is no --comment switch) and may skip re-posting an issue an earlier review
   comment already reports at the same place.
+- Step 4 validates the issues from all four review agents; the plugin's text names only agents 3 and 4 (the bug
+  agents), which read literally would drop every CLAUDE.md issue in step 5, and the verdict now decides the check.
 - Added the final structured verdict (the `issues` list, checked against verdict-schema.json), which the workflow's
   gate reads instead of the comments.
 - Removed the YAML front matter: this is a prompt the workflow passes to the action, not a slash command; the
@@ -56,7 +58,7 @@ To do this, follow these steps precisely:
 
    In addition to the above, each subagent should be told the PR title and description. This will help provide context regarding the author's intent.
 
-4. For each issue found in the previous step by agents 3 and 4, launch parallel subagents to validate the issue. These subagents should get the PR title and description along with a description of the issue. The agent's job is to review the issue to validate that the stated issue is truly an issue with high confidence. For example, if an issue such as "variable is not defined" was flagged, the subagent's job would be to validate that is actually true in the code. Another example would be CLAUDE.md issues. The agent should validate that the CLAUDE.md rule that was violated is scoped for this file and is actually violated. Use Opus subagents for bugs and logic issues, and sonnet agents for CLAUDE.md violations.
+4. For each issue found in the previous step by any of the four agents (the CLAUDE.md issues from agents 1 and 2 as well as the bugs from agents 3 and 4), launch parallel subagents to validate the issue. These subagents should get the PR title and description along with a description of the issue. The agent's job is to review the issue to validate that the stated issue is truly an issue with high confidence. For example, if an issue such as "variable is not defined" was flagged, the subagent's job would be to validate that is actually true in the code. Another example would be CLAUDE.md issues. The agent should validate that the CLAUDE.md rule that was violated is scoped for this file and is actually violated. Use Opus subagents for bugs and logic issues, and sonnet agents for CLAUDE.md violations.
 
 5. Filter out any issues that were not validated in step 4. This step will give us our list of high signal issues for our review.
 

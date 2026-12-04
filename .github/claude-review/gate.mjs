@@ -1,11 +1,7 @@
 // The CI review gate (.github/workflows/claude-code-review.yml): passes or fails a pull request on the review's
 // structured verdict (review.md, step 9; shape in verdict-schema.json), never on its comments, which are only for
 // people to read. Plain JavaScript so the workflow runs it with `node` without installing anything; types in
-// gate.d.mts, tests in gate.test.ts.
-//
-// Usage: REVIEW_VERDICT='<the action's structured_output>' node .github/claude-review/gate.mjs
-
-import { pathToFileURL } from "node:url";
+// gate.d.mts, tests in gate.test.ts. The workflow runs gate-cli.mjs, which calls judge() and exits on its result.
 
 /**
  * Judges the review's verdict. Passes only when it is a well-formed verdict with no issues. An empty or malformed
@@ -61,11 +57,4 @@ function fail(message) {
  */
 export function command(text) {
   return `::error::${text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`;
-}
-
-// Run as a script: print the result and exit 1 on failure.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { pass, lines } = judge(process.env.REVIEW_VERDICT);
-  for (const line of lines) console.log(line);
-  process.exit(pass ? 0 : 1);
 }

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { command, judge } from "./gate.mjs"; // types from gate.d.mts
@@ -58,9 +59,9 @@ describe("command", () => {
   });
 });
 
-describe("gate.mjs as a script", () => {
-  const run = (verdict?: string) =>
-    spawnSync(process.execPath, [path.join(here, "gate.mjs")], {
+describe("gate-cli.mjs, the script the workflow runs", () => {
+  const run = (verdict?: string, dir = here) =>
+    spawnSync(process.execPath, [path.join(dir, "gate-cli.mjs")], {
       env: { PATH: process.env.PATH, ...(verdict === undefined ? {} : { REVIEW_VERDICT: verdict }) },
       encoding: "utf8",
     });
@@ -73,6 +74,20 @@ describe("gate.mjs as a script", () => {
     expect(found.status).toBe(1);
     expect(found.stdout).toContain("::error::packages/sample/a.ts:12: A sample bug (bug)");
     expect(run().status).toBe(1);
+  });
+
+  it("still judges when run through a symlinked path, rather than skipping the decision and exiting 0", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gate-test-"));
+    try {
+      const link = path.join(tmp, "link");
+      fs.symlinkSync(here, link, "dir");
+      const found = run(JSON.stringify({ issues: [issue] }), link);
+      expect(found.status).toBe(1);
+      expect(found.stdout).toContain("::error::packages/sample/a.ts:12: A sample bug (bug)");
+      expect(run('{"issues":[]}', link).status).toBe(0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -99,6 +114,11 @@ describe("review.md", () => {
     expect(prompt).toContain("Review the pull request in full every time you are asked");
   });
 
+  it("validates the issues of all four review agents, so CLAUDE.md issues reach the verdict", () => {
+    expect(prompt).toContain("4. For each issue found in the previous step by any of the four agents");
+    expect(prompt).not.toMatch(/issue found in the previous step by agents 3 and 4/);
+  });
+
   it("ends with the structured verdict and keeps the plugin's attribution", () => {
     expect(prompt).toContain("Finish with the structured verdict");
     expect(prompt).toContain("anthropics/claude-plugins-official");
@@ -113,13 +133,47 @@ describe("the workflow", () => {
   it("keeps the required check's job name and gates on the verdict through env, with gate.mjs", () => {
     expect(workflow).toMatch(/^ {2}claude-review:$/m); // the main branch ruleset requires this name
     expect(workflow).toContain("REVIEW_VERDICT: ${{ steps.claude-review.outputs.structured_output }}");
-    expect(workflow).toContain("run: node .github/claude-review/gate.mjs");
+    expect(workflow).toContain("run: node .github/claude-review/gate-cli.mjs");
     expect(workflow).toContain("--json-schema '${{ steps.load.outputs.schema }}'");
     expect(workflow).toContain("cat .github/claude-review/review.md");
   });
 
-  it("never deletes or edits comments", () => {
+  it("never deletes or edits comments itself", () => {
     expect(workflow).not.toMatch(/-X (DELETE|PATCH)/);
     expect(workflow).not.toMatch(/(pull-requests|issues): write/);
+  });
+
+  // Claude Code's tool rules match a command against a pattern where `*` stands for any text. This is a simplified
+  // matcher of that kind, to check that the workflow's rules cover the commands they are meant to; it is not Claude
+  // Code's own matcher, so the real check is the rules' wording plus the review run.
+  const rules = (flag: string) =>
+    [...(workflow.match(new RegExp(`${flag} "([^"]*)"`))?.[1] ?? "").matchAll(/Bash\(([^)]*)\)/g)].map((m) => m[1].replace(/:\*$/, "*"));
+  const matches = (pattern: string, cmd: string) =>
+    new RegExp(`^${pattern.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(cmd);
+  const denied = (cmd: string) => rules("--disallowedTools").some((p) => matches(p, cmd));
+  const allowed = (cmd: string) => rules("--allowedTools").some((p) => matches(p, cmd)) && !denied(cmd);
+
+  it("lets the reviewer post its summary, but not edit or delete earlier comments or post a file", () => {
+    for (const cmd of [
+      'gh pr comment 7 --body "No issues found. Checked for bugs and CLAUDE.md compliance."',
+      "gh pr comment 7 --repo sample/repo -b \"A Non-Fatal note\"",
+      "gh pr view 7 --comments",
+    ]) {
+      expect(allowed(cmd), cmd).toBe(true);
+    }
+    for (const cmd of [
+      "gh pr comment 7 --edit-last --body x",
+      "gh pr comment 7 --delete-last --yes",
+      "gh pr comment --delete-last",
+      "gh pr comment 7 --body-file notes.txt",
+      "gh pr comment 7 --body-file=notes.txt",
+      "gh pr comment 7 -F notes.txt",
+      "gh pr comment 7 -Fnotes.txt",
+      "gh pr comment 7 -F=notes.txt",
+      "gh pr comment 7 -F/tmp/notes.txt",
+      "gh pr comment -F notes.txt 7",
+    ]) {
+      expect(denied(cmd), cmd).toBe(true);
+    }
   });
 });

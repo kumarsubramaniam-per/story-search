@@ -58,21 +58,23 @@ jobs:
           prompt: ${{ steps.load.outputs.prompt }}
           # --json-schema: the review ends with a verdict of this shape, returned as the structured_output output.
           # The tools are the ones the plugin's command declares: reading the pull request and posting comments
-          # (`gh pr comment` for the "No issues found" comment, the inline tool for findings). Posting a file's
-          # contents (--body-file, -F) is denied; deny rules win over allow rules. These rules are defence in
-          # depth, not a security boundary: a reviewer that reads untrusted pull request text can be steered.
+          # (`gh pr comment` for the "No issues found" comment, the inline tool for findings). Denied, since deny
+          # rules win over allow rules: posting a file's contents (--body-file, or -F as a flag, written `-F x`,
+          # `-Fx`, `-F=x` or `-F/x`, also with no pull request number before it), and editing or deleting an
+          # earlier comment (--edit-last, --delete-last: earlier reviews stay as history). These rules are defence
+          # in depth, not a security boundary: a reviewer that reads untrusted pull request text can be steered.
           claude_args: >-
             --json-schema '${{ steps.load.outputs.schema }}'
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*)"
-            --disallowedTools "Bash(gh pr comment *--body-file*),Bash(gh pr comment *-F*)"
+            --disallowedTools "Bash(gh pr comment *--body-file*),Bash(gh pr comment -F*),Bash(gh pr comment * -F*),Bash(gh pr comment *--edit-last*),Bash(gh pr comment *--delete-last*)"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
 
       # Gate: the review step succeeds whatever it finds, so this step turns its verdict into a pass or fail
-      # (.github/claude-review/gate.mjs): pass only on a well-formed verdict with no issues; fail on issues and on a
-      # missing or malformed verdict. The verdict goes through env, never ${{ }} in the script, since it is the
-      # model's text.
+      # (.github/claude-review/gate-cli.mjs): pass only on a well-formed verdict with no issues; fail on issues and
+      # on a missing or malformed verdict. The verdict goes through env, never ${{ }} in the script, since it is
+      # the model's text.
       - name: Gate on the review's verdict
         env:
           REVIEW_VERDICT: ${{ steps.claude-review.outputs.structured_output }}
-        run: node .github/claude-review/gate.mjs
+        run: node .github/claude-review/gate-cli.mjs
