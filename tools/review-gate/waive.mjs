@@ -2,12 +2,13 @@
 // For the owner only: run it as a `!` command in Claude Code or in a normal terminal. Claude is denied running it
 // (.claude/settings.json), which is a reminder rather than a wall. Usage: node tools/review-gate/waive.mjs "<reason>"
 
+import fs from "node:fs";
 import path from "node:path";
 import { isValidRecord } from "./push.mjs";
 import { appendLog, readJson, snapshot, stateDir, writeJson } from "./state.mjs";
 
 const fail = (text) => {
-  process.stderr.write(`review gate: ${text}\n`);
+  fs.writeSync(2, `review gate: ${text}\n`);
   process.exit(1);
 };
 
@@ -30,7 +31,7 @@ try {
   const existing = readJson(file);
   // Only a record the push check accepts makes a waiver unnecessary; anything else is replaced.
   if (isValidRecord(existing, head)) {
-    process.stdout.write(
+    fs.writeSync(1, 
       `review gate: ${head.slice(0, 7)} already has a pass record (${existing.kind}); nothing to waive\n`,
     );
     process.exit(0);
@@ -38,7 +39,7 @@ try {
 
   writeJson(file, { kind: "waiver", commit: head, branch, reason, waivedAt: new Date().toISOString() });
   appendLog(dir, { event: "waiver", commit: head, branch, reason });
-  process.stdout.write(`review gate: waived ${head.slice(0, 7)} on ${branch ?? "a detached HEAD"}\n`);
+  fs.writeSync(1, `review gate: waived ${head.slice(0, 7)} on ${branch ?? "a detached HEAD"}\n`);
 } catch (error) {
   fail(`could not record the waiver (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
 }

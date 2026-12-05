@@ -8,7 +8,8 @@ import { appendLog, defaultBranch, readJson, snapshot, stateDir, writeJson } fro
 import { judgeReview, REASON_TEXT } from "./verdict.mjs";
 
 const short = (sha) => (typeof sha === "string" ? sha.slice(0, 7) : "unknown");
-const say = (text) => process.stdout.write(`${JSON.stringify({ systemMessage: `review gate: ${text}` })}\n`);
+// Synchronous write: process.exit right after an async write to a pipe can drop the message on macOS.
+const say = (text) => fs.writeSync(1, `${JSON.stringify({ systemMessage: `review gate: ${text}` })}\n`);
 
 // The first line of the review recipe (e.g. "`high effort → …`"), logged to compare with the recorded effort.
 function recipeHeader(transcript) {

@@ -26,18 +26,14 @@ export function isValidRecord(record, commit) {
   );
 }
 
-// Only the tip of each pushed ref needs a pass record: the review covers the whole branch below it. A push straight to
-// the default branch skips the pull request and its CI review, so it needs the owner's waiver, not just a review.
-export function checkPush(refs, { resolveCommit, readRecord, defaultBranch }) {
+// Only the tip of each pushed ref needs a pass record: the review covers the whole branch below it. Where it is pushed
+// does not matter: GitHub's ruleset, not this gate, keeps direct pushes off the default branch.
+export function checkPush(refs, { resolveCommit, readRecord }) {
   const missing = [];
-  for (const { localRef, localSha, remoteRef } of refs) {
+  for (const { localRef, localSha } of refs) {
     if (ZERO.test(localSha)) continue; // a deletion pushes no code
     const commit = resolveCommit(localSha); // an annotated tag resolves to the commit it points to
-    const record = readRecord(commit);
-    if (!isValidRecord(record, commit)) missing.push({ commit, localRef, reason: "no-record" });
-    else if (remoteRef === `refs/heads/${defaultBranch}` && record.kind !== "waiver") {
-      missing.push({ commit, localRef, reason: "default-branch" });
-    }
+    if (!isValidRecord(readRecord(commit), commit)) missing.push({ commit, localRef });
   }
   return { allowed: missing.length === 0, missing };
 }

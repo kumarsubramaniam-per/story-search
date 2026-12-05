@@ -149,6 +149,10 @@ describe("judgeReview", () => {
     expect(judgeReview({ ...baseline(), effort: "low" })).toMatchObject({ pass: false, reason: "low-effort" });
   });
 
+  it.each([undefined, "", "unknown"])("refuses a review whose effort cannot be read (%j) with its own reason", (effort) => {
+    expect(judgeReview({ ...baseline(), effort })).toMatchObject({ pass: false, reason: "unknown-effort" });
+  });
+
   it("refuses a review of a named target", () => {
     expect(judgeReview({ ...baseline(), description: "/code-review 42" })).toMatchObject({
       pass: false,
@@ -197,7 +201,7 @@ describe("REASON_TEXT", () => {
   it("has a sentence for every reason", () => {
     const reasons = [
       "pass", "no-start-note", "dirty-at-start", "dirty-now", "head-moved", "default-branch", "detached-head",
-      "low-effort", "targeted-review", "no-verdict", "bad-verdict", "blocking-findings",
+      "low-effort", "unknown-effort", "targeted-review", "no-verdict", "bad-verdict", "blocking-findings",
     ];
     for (const reason of reasons) expect(REASON_TEXT[reason as keyof typeof REASON_TEXT]).toMatch(/\w/);
   });

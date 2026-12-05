@@ -12,6 +12,7 @@ export type Reason =
   | "default-branch"
   | "detached-head"
   | "low-effort"
+  | "unknown-effort"
   | "targeted-review"
   | "no-verdict"
   | "bad-verdict"

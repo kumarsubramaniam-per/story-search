@@ -164,6 +164,16 @@ describe("a code-review agent", () => {
   });
 });
 
+describe("output", () => {
+  it("delivers the whole message even when the hook exits right after writing it", () => {
+    const r = repo();
+    const { stop } = review(r.dir, fakeAgent(), verdictMessage("[]"));
+    const result = stop();
+    expect(result.stdout.endsWith("}\n")).toBe(true);
+    expect(() => JSON.parse(result.stdout)).not.toThrow();
+  });
+});
+
 describe("other agents", () => {
   it("are ignored, and their start note is removed", () => {
     const r = repo();

@@ -19,6 +19,7 @@ export const REASON_TEXT = {
   "default-branch": "the review ran on the default branch",
   "detached-head": "the review ran on a detached HEAD",
   "low-effort": "the review ran below medium effort",
+  "unknown-effort": "the review's effort level could not be read",
   "targeted-review": "the review was launched with a target or extra arguments (only /code-review [effort] counts)",
   "no-verdict": "the review ended without a findings list",
   "bad-verdict": "the review's findings list could not be read",
@@ -70,6 +71,7 @@ export function judgeReview({ start, now, effort, description, message, defaultB
   if (now.head !== start.head) return fail("head-moved");
   if (start.branch === null) return fail("detached-head");
   if (start.branch === defaultBranch) return fail("default-branch");
+  if (!KNOWN_EFFORTS.includes(effort)) return fail("unknown-effort");
   if (!isAcceptedEffort(effort)) return fail("low-effort");
   if (!isPlainReview(description)) return fail("targeted-review");
   const verdict = parseFindings(message);
