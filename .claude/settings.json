@@ -1,0 +1,22 @@
+{
+  "enabledPlugins": {
+    "superpowers@claude-plugins-official": true
+  },
+  "hooks": {
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/tools/review-gate/on-agent-start.mjs\"" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/tools/review-gate/on-agent-stop.mjs\"" }] }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(node tools/review-gate/waive.mjs:*)",
+      "Bash(node ./tools/review-gate/waive.mjs:*)",
+      "Bash(node */tools/review-gate/waive.mjs:*)",
+      "Bash(git push --no-verify:*)",
+      "Bash(git push * --no-verify*)"
+    ]
+  }
+}

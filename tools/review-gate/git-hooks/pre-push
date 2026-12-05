@@ -1,0 +1,7 @@
+#!/bin/sh
+# Local review gate: refuses a push unless each pushed tip has a pass record. See ../check-push.mjs.
+if ! command -v node >/dev/null 2>&1; then
+  echo "review gate: node not found on PATH; push refused (run git from a shell where node works)" >&2
+  exit 1
+fi
+exec node "${0%/*}/../check-push.mjs" "$@"
