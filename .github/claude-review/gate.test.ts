@@ -139,7 +139,13 @@ describe("review.md", () => {
     expect([...flags].sort()).toEqual(["--body-file", "--delete-last", "--edit-last", "-F"].sort());
     for (const flag of flags) expect(paragraph).toContain(`\`${flag}\``);
     expect(paragraph).toContain("describe such flags in words");
-    expect(paragraph).toContain("rephrase the comment and post it again");
+  });
+
+  it("retries a denied whole-PR comment once, then skips it, so a repeated denial cannot run the job into its timeout", () => {
+    const step8 = prompt.slice(prompt.indexOf("An issue about the pull request as a whole"));
+    const paragraph = step8.slice(0, step8.indexOf("\n"));
+    expect(paragraph).toContain("rephrase the comment and post it once more; if that is also denied, skip the comment and go on to the verdict (step 9)");
+    expect(paragraph).not.toMatch(/do not give up/i);
   });
 
   it("ends with the structured verdict and keeps the plugin's attribution", () => {
