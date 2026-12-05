@@ -1,4 +1,4 @@
-# Story Search — Spec (v1.8)
+# Story Search — Spec (v1.9)
 
 *Status: milestones 1–10 are built (see §9). §§3–8 and 10 describe what is built.*
 
@@ -154,10 +154,11 @@ story-search/              # monorepo (npm workspaces)
   CLAUDE.md                # working rules for Claude Code
   package.json             # workspaces: packages/*; scripts: dev:up, dev:down, check:milvus, ingest, ingest:dry, api, eval, test, test:watch
   tsconfig.base.json
-  vitest.config.ts         # test runner config: packages/**/*.test.ts and .github/**/*.test.ts
+  vitest.config.ts         # test runner config: packages/**/*.test.ts, .github/**/*.test.ts and tools/**/*.test.ts
   test/setup.ts            # test setup: stubs env.ts, redirects the activity log to a temp file, clears config env between tests
   .env.example             # OPENAI_API_KEY, STORIES_DIR, CHAT_MODEL, DOCKER_VOLUME_DIRECTORY, STORY_HEADER_PATTERN, STORY_BODY_START_PATTERN, MIN_SCORE, ELASTICSEARCH_URL, ELASTICSEARCH_ANALYZER, SEARCH_MODE, LOG_FILE
-  .gitignore               # .env, volumes/ (Milvus data), node_modules/, logs/
+  .gitignore               # .env, volumes/ (Milvus data), node_modules/, logs/, .claude/settings.local.json
+  .claude/settings.json    # shared Claude Code settings: Superpowers plugin, the review gate's hooks and deny rules
   logs/                    # activity.log (and activity.log.1), git-ignored; created on first write
   .github/workflows/       # claude.yml (@claude mentions) and claude-code-review.yml (PR review, with a pass/fail gate on its verdict)
   .github/claude-review/   # the CI review: review.md (prompt adapted from Anthropic's code-review plugin; LICENSE is its Apache-2.0 licence), verdict-schema.json, gate.mjs (pass/fail on the verdict), gate.d.mts (its types), gate-cli.mjs (the script the workflow runs) and gate.test.ts
@@ -165,7 +166,11 @@ story-search/              # monorepo (npm workspaces)
   scripts/
     dev-up.sh              # start Docker Desktop + Milvus + Elasticsearch, wait until healthy
     dev-down.sh            # stop the containers, quit Docker Desktop (data kept)
+  tools/review-gate/        # local review gate (see §11): git-hooks/pre-push -> check-push.mjs (refuses a push without a pass record),
+                           # on-agent-start.mjs / on-agent-stop.mjs (Claude Code hooks that record a passing /code-review),
+                           # waive.mjs (owner's waiver), verdict.mjs, push.mjs, state.mjs (+ .d.mts types), *.test.ts, test-repo.ts
   docs/
+    superpowers/           # design docs (specs/) and implementation plans (plans/) from the Superpowers workflow
     sdd-journey.md         # the author's own build story, for publishing (Claude Code leaves it alone unless asked)
     screenshot.png         # README screenshot of the web page, rendered with made-up sample stories
   packages/
@@ -233,3 +238,4 @@ Milvus and Elasticsearch data live in `volumes/` under `DOCKER_VOLUME_DIRECTORY`
 - Requests a browser marks as cross-site are refused with 403 `forbidden_origin`: a `Sec-Fetch-Site` other than `same-origin` or `none`, or an `Origin` other than this server's own. The Host check stops other sites from reading replies, but not from sending requests: a page elsewhere can load `<img src="http://127.0.0.1:3000/search?q=x">` in a loop, and each load costs an embedding call though the reply is never read. Both headers are checked because `Sec-Fetch-Site` covers every request a modern browser sends, image loads included, while `Origin` also covers older browsers' scripted requests. `same-site` is refused too, since any other app on another local port counts as the same site. A separate code from `forbidden_host` because the cause and the remedy differ, and the activity log can then tell the two apart
 - The web page's logic that talks to the API (building requests, reading the error contract) lives in `packages/web/api.js`, a DOM-free ES module the page imports from `GET /api.js`, so vitest tests it in Node without a DOM library such as jsdom (a new dependency). The DOM rendering in `index.html` stays untested and is checked by hand against a running server (the PR's test plan)
 - `ingest --rebuild` resets Elasticsearch before Milvus, on purpose. The two stores cannot be reset atomically, and the connection checks before them cannot rule out a later failure, so the order decides which store a failure can leave empty: an empty Elasticsearch index is refilled for free by the next successful ingest, while an empty Milvus collection must be re-embedded at a cost. So a Milvus that connects but then fails to set up its collection leaves the Elasticsearch index empty until the next successful ingest
+- A local review gate (`tools/review-gate/`) refuses every `git push` from a clone set up with `git config core.hooksPath tools/review-gate/git-hooks` (SETUP.md §7), the owner's pushes included, unless the tip of each pushed ref has a pass record. The goal is a green CI review on every push: the local `/code-review` is the stricter of the two, and the rule "review locally before pushing" had already been skipped once as a plain instruction. A pass record comes from a `/code-review` that ran at medium effort or higher, as a review of the current branch (no named target), started and finished on the same commit with a clean working tree (untracked files count), not on the default branch, and reported nothing above `nit` (`important` and `pre_existing` block; nits never do). Two Claude Code hooks write it: `SubagentStart` notes the commit and tree state for every agent, and `SubagentStop`, for agents Claude Code marks as `code-review` (`.forked-skill.json`), judges the verdict (the last ```` ```json ```` block of the agent's final message), takes the effort from `.forked-skill.json` and the target from `.meta.json`'s `description`; these are undocumented Claude Code files, so if they change no pass is recorded and pushes are refused (fail closed). Records, start notes and a log (ids, commits, counts and reason codes only, never review text) live in `<git common dir>/review-gate/`, shared by worktrees. Only tips are checked, since the review covers the whole branch. The hooks always exit 0 and stay silent for other agents, because they also run in CI and for every subagent. The owner can waive one commit with `node tools/review-gate/waive.mjs "<reason>"` (clean tree, logged); Claude is denied running it and `git push --no-verify`, as a reminder, not a wall: the gate catches a forgotten review, not a deliberate bypass (`--no-verify`, another `core.hooksPath`, hand-written records). It is enforced at git's `pre-push` hook because an earlier draft that matched push commands in Claude Code's command text kept missing push forms; recording at review time was chosen over searching Claude's records at push time (they name a branch, not a commit) and over running the review inside the hook (a paid review on every push attempt). Known limit: a branch that predates the gate has no hook file, so git runs none there. Design: `docs/superpowers/specs/2026-12-05-review-gate-design.md`

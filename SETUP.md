@@ -196,3 +196,13 @@ Prework is done when:
 - [ ] A small connection script (milestone 1) connects to `localhost:19530` and prints the Milvus server version
 
 Next: milestone 1 code (monorepo scaffold + connection check), then milestone 2 (ingest + embed + store). See `spec.md`.
+
+## 7. Review gate (one-time)
+
+Turn on the local review gate in your clone:
+
+```bash
+git config core.hooksPath tools/review-gate/git-hooks
+```
+
+From then on every push from this clone, yours included, needs a pass record: a local `/code-review` in Claude Code at medium effort or higher, on a clean, committed tree, that found nothing above nit level. Or the owner waives the commit with `node tools/review-gate/waive.mjs "<reason>"`. Clones without this step are not gated.

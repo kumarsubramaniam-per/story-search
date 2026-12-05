@@ -40,6 +40,33 @@ Anyone should be able to use this project for their own content by setting envir
 - If a test exposes a bug, report it before changing behavior; don't quietly adjust the test to match.
 - Fixing a bug means adding a test that fails without the fix.
 
+## Error handling and logging
+
+- **Every response follows the error contract** (spec §6), including requests that never reach a route
+  (malformed URL, not found). Check framework-level paths, not only handlers.
+- **Classify errors by where they come from, not by a status they carry.** Only our own `RequestError` and
+  Fastify's request errors are 4xx; anything else is a 500 and is logged. When unsure, choose 500: a
+  false 500 is noise, a hidden outage is not.
+- **A 4xx message must name a fix that works** (e.g. "lower k" only if lowering k can succeed).
+- **Code that makes data safe to log must never throw and never weaken.** Normalize anything thrown into an
+  `Error` first; scrub every occurrence of every secret, with no exceptions for readability or language.
+- **Privacy rules are absolute.** Never trade "no query/story text in logs" for debugging comfort.
+
+## Fixing review findings
+
+- **Smallest fix first; removing code beats adding it.** A fix that adds a mechanism is new code with new
+  edge cases; review it as such.
+- **Test the fix against hostile input** where it touches requests or logs: non-`Error` throws, empty and
+  oversized input, unusual Unicode (lone surrogates, scripts without spaces), escaped forms (JSON, URL).
+- Every fix ships with a test that fails without it (see Testing).
+
+## Before pushing or opening a PR
+
+- Run `/code-review` at **medium or higher** on a clean, committed branch before any `git push` or `gh pr create`. Push only when it finds nothing above `nit` (`important` and `pre_existing` both block).
+- The git `pre-push` hook (`tools/review-gate/`, set up with `git config core.hooksPath tools/review-gate/git-hooks`) enforces this for every push, the owner's included: a pushed branch tip without a pass record from such a review is refused. A commit made after the review needs a new review.
+- Nits do not block; the owner decides whether to fix them or list them as follow-ups.
+- Never run `tools/review-gate/waive.mjs` or `git push --no-verify`: waivers are the owner's alone.
+
 ## Do not touch
 
 - **`docker-compose.yml`**: don't modify, regenerate or re-download it. It contains a required MinIO image fix (see SETUP.md §5) and the Elasticsearch service the user approved in milestone 6.
@@ -90,4 +117,6 @@ npm run ingest -- [--rebuild] [--batch-size N]   # embed new/changed stories int
 npm run api                  # Fastify server + web page at http://127.0.0.1:3000
 tail -f logs/activity.log    # activity log: one JSON line per request, ingest run and server start/stop
 npm run eval -- [--ask] [--mode vector|keyword|hybrid] [--compare] [--pool N] [--via http] [--no-cache]   # search eval; --compare = 3 methods side by side; --ask makes paid chat calls
+git config core.hooksPath tools/review-gate/git-hooks   # one-time: turn on the review gate's pre-push hook
+node tools/review-gate/waive.mjs "<reason>"   # owner only: let HEAD be pushed without a passing local review
 ```
