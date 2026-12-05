@@ -25,5 +25,5 @@ export function fuse(lists: RankedList[], limit: number): SearchHit[] {
     });
   }
   // Array.prototype.sort is stable, so equal scores keep the order the lists introduced them (vector first).
-  return [...merged.values()].sort((a, b) => a.score - b.score).slice(0, limit);
+  return [...merged.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
