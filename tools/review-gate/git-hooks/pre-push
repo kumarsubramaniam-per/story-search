@@ -1,0 +1,3 @@
+#!/bin/sh
+# Local review gate: refuses a push unless each pushed tip has a pass record. See ../check-push.mjs.
+exec node "$(dirname "$0")/../check-push.mjs" "$@"
