@@ -130,6 +130,18 @@ describe("review.md", () => {
     expect(prompt).toMatch(/An issue about the pull request as a whole[^\n]*Post all such issues together in one comment using `gh pr comment`/);
   });
 
+  it("has the whole-PR comment write the denied flags in words, since the deny rules also match the comment's text", () => {
+    const step8 = prompt.slice(prompt.indexOf("An issue about the pull request as a whole"));
+    const paragraph = step8.slice(0, step8.indexOf("\n"));
+    // Every flag the workflow's deny rules block, read from the workflow so a new rule needs matching wording here.
+    const denied = read(".github/workflows/claude-code-review.yml").match(/--disallowedTools "([^"]*)"/)![1];
+    const flags = new Set([...denied.matchAll(/(--[a-z-]+|-F)\*/g)].map((m) => m[1]));
+    expect([...flags].sort()).toEqual(["--body-file", "--delete-last", "--edit-last", "-F"].sort());
+    for (const flag of flags) expect(paragraph).toContain(`\`${flag}\``);
+    expect(paragraph).toContain("describe such flags in words");
+    expect(paragraph).toContain("rephrase the comment and post it again");
+  });
+
   it("ends with the structured verdict and keeps the plugin's attribution", () => {
     expect(prompt).toContain("Finish with the structured verdict");
     expect(prompt).toContain("anthropics/claude-plugins-official");
