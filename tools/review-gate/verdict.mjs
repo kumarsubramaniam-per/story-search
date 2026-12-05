@@ -19,7 +19,7 @@ export const REASON_TEXT = {
   "default-branch": "the review ran on the default branch",
   "detached-head": "the review ran on a detached HEAD",
   "low-effort": "the review ran below medium effort",
-  "targeted-review": "the review named a target other than the current branch",
+  "targeted-review": "the review was launched with a target or extra arguments (only /code-review [effort] counts)",
   "no-verdict": "the review ended without a findings list",
   "bad-verdict": "the review's findings list could not be read",
   "blocking-findings": "the review found issues above nit level",
@@ -27,12 +27,17 @@ export const REASON_TEXT = {
 
 export function parseFindings(message) {
   if (typeof message !== "string") return { ok: false, reason: "no-verdict" };
-  // The review's verdict is the last ```json block of its final message; earlier blocks may be quoted examples.
-  const blocks = [...message.matchAll(/```json[ \t]*\r?\n([\s\S]*?)```/g)];
-  if (blocks.length === 0) return { ok: false, reason: "no-verdict" };
+  // The review's verdict is the last ```json block of its final message; earlier blocks may be quoted examples. Find
+  // the last opening fence first: if that block was cut off (no closing fence), an earlier block must not decide.
+  const openings = [...message.matchAll(/```json[ \t]*\r?\n/g)];
+  if (openings.length === 0) return { ok: false, reason: "no-verdict" };
+  const last = openings[openings.length - 1];
+  const bodyStart = last.index + last[0].length;
+  const bodyEnd = message.indexOf("```", bodyStart);
+  if (bodyEnd === -1) return { ok: false, reason: "bad-verdict" };
   let findings;
   try {
-    findings = JSON.parse(blocks[blocks.length - 1][1]);
+    findings = JSON.parse(message.slice(bodyStart, bodyEnd));
   } catch {
     return { ok: false, reason: "bad-verdict" };
   }

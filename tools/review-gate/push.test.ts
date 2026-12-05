@@ -151,7 +151,8 @@ describe("the pre-push hook", () => {
     const r = setup();
     record(r.dir, head(r));
     expect(push(r.dir, ["feature"]).status).toBe(0);
-    expect(fs.readFileSync(path.join(stateDir(r.dir), "log.jsonl"), "utf8")).toContain('"outcome":"allowed"');
+    const event = JSON.parse(fs.readFileSync(path.join(stateDir(r.dir), "log.jsonl"), "utf8").trim());
+    expect(event).toMatchObject({ event: "push", outcome: "allowed", commits: [head(r)] });
   });
 
   it("gates the same way whether or not Claude Code is pushing", () => {

@@ -14,7 +14,9 @@ try {
   const agentId = String(input.agent_id ?? "");
   if (typeof cwd === "string" && /^[\w-]+$/.test(agentId)) {
     const dir = stateDir(cwd);
-    writeJson(path.join(dir, "starts", `${agentId}.json`), {
+    const note = path.join(dir, "starts", `${agentId}.json`);
+    // Keep the first note: a resumed agent is judged from its original start, never from a later commit.
+    if (!fs.existsSync(note)) writeJson(note, {
       agentId,
       cwd,
       ...snapshot(cwd),

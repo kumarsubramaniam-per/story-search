@@ -3,6 +3,7 @@
 export type PushRef = { localRef: string; localSha: string; remoteRef: string; remoteSha: string };
 
 export function parsePushLines(stdin: string): PushRef[];
+export function isValidRecord(record: unknown, commit: string): boolean;
 export function checkPush(
   refs: PushRef[],
   deps: { resolveCommit(sha: string): string; readRecord(commit: string): unknown | null },

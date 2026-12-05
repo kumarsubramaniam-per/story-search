@@ -21,14 +21,20 @@ function logQuietly(dir, event) {
 try {
   const refs = parsePushLines(fs.readFileSync(0, "utf8"));
   const dir = stateDir(cwd);
+  const commits = [];
   const result = checkPush(refs, {
-    resolveCommit: (sha) => git(cwd, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]),
+    resolveCommit: (sha) => {
+      const commit = git(cwd, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+      commits.push(commit);
+      return commit;
+    },
     readRecord: (commit) => readJson(path.join(dir, "passed", `${commit}.json`)),
   });
   logQuietly(dir, {
     event: "push",
     outcome: result.allowed ? "allowed" : "refused",
     remoteRefs: refs.map((r) => r.remoteRef),
+    commits,
     missing: result.missing.map((m) => m.commit),
   });
   if (!result.allowed) {

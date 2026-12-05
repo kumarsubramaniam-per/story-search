@@ -134,6 +134,24 @@ describe("a code-review agent", () => {
     expect(fs.existsSync(path.join(gateDir(r.dir), "passed", `${head}.json`))).toBe(true);
   });
 
+  it("keeps the first start note when the same agent starts again, so a resumed review cannot pass a newer commit", () => {
+    const r = repo();
+    const first = r.run(["rev-parse", "HEAD"]);
+    const transcript = fakeAgent();
+    runHook(START, { agent_id: "x", cwd: r.dir }, r.dir);
+    const second = r.commit("fix after review");
+    runHook(START, { agent_id: "x", cwd: r.dir }, r.dir);
+    const note = JSON.parse(fs.readFileSync(path.join(gateDir(r.dir), "starts", "x.json"), "utf8"));
+    expect(note.head).toBe(first);
+    const stop = runHook(
+      STOP,
+      { agent_id: "x", cwd: r.dir, agent_transcript_path: transcript, last_assistant_message: verdictMessage("[]") },
+      r.dir,
+    );
+    expect(systemMessage(stop.stdout)).toContain("commit changed while the review ran");
+    expect(fs.existsSync(path.join(gateDir(r.dir), "passed", `${second}.json`))).toBe(false);
+  });
+
   it("reports an unknown commit when it never saw the review start", () => {
     const r = repo();
     const result = runHook(
@@ -175,6 +193,29 @@ describe("hooks outside a repo or with bad input", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
+  });
+
+  it("on-agent-stop stays silent for another agent in a folder that is not a git repo", () => {
+    const dir = tempDir();
+    const result = runHook(
+      STOP,
+      { agent_id: "x", cwd: dir, agent_transcript_path: fakeAgent({ skill: undefined }), last_assistant_message: "done" },
+      dir,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+  });
+
+  it("on-agent-stop says it could not record a review in a folder that is not a git repo", () => {
+    const dir = tempDir();
+    const result = runHook(
+      STOP,
+      { agent_id: "x", cwd: dir, agent_transcript_path: fakeAgent(), last_assistant_message: verdictMessage("[]") },
+      dir,
+    );
+    expect(result.status).toBe(0);
+    expect(systemMessage(result.stdout)).toContain("could not record the review");
   });
 
   it.each([START, STOP])("%s exits 0 when stdin is not JSON", (script) => {

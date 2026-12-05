@@ -3,6 +3,7 @@
 // (.claude/settings.json), which is a reminder rather than a wall. Usage: node tools/review-gate/waive.mjs "<reason>"
 
 import path from "node:path";
+import { isValidRecord } from "./push.mjs";
 import { appendLog, readJson, snapshot, stateDir, writeJson } from "./state.mjs";
 
 const fail = (text) => {
@@ -14,13 +15,20 @@ const reason = process.argv.slice(2).join(" ").trim();
 if (!reason) fail('give a reason: node tools/review-gate/waive.mjs "<reason>"');
 
 const cwd = process.cwd();
-const { head, branch, clean } = snapshot(cwd);
+let state;
+try {
+  state = snapshot(cwd);
+} catch {
+  fail("run this inside the repository (or one of its worktrees) on the commit to waive");
+}
+const { head, branch, clean } = state;
 if (!clean) fail("commit or stash your changes first; a waiver covers one committed state");
 
 const dir = stateDir(cwd);
 const file = path.join(dir, "passed", `${head}.json`);
 const existing = readJson(file);
-if (existing !== null && typeof existing === "object") {
+// Only a record the push check accepts makes a waiver unnecessary; anything else is replaced.
+if (isValidRecord(existing, head)) {
   process.stdout.write(
     `review gate: ${head.slice(0, 7)} already has a pass record (${existing.kind}); nothing to waive\n`,
   );

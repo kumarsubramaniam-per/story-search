@@ -30,6 +30,18 @@ describe("parseFindings", () => {
     expect(parseFindings(message)).toEqual({ ok: true, counts: zero });
   });
 
+  it("rejects a verdict whose last json block is cut off, even after a complete earlier block", () => {
+    const message = `Format:\n${block("[]")}\nFindings:\n${fence}json\n[{"severity":"important"}]\n`;
+    expect(parseFindings(message)).toEqual({ ok: false, reason: "bad-verdict" });
+  });
+
+  it("reads the verdict when plain text follows it", () => {
+    expect(parseFindings(`${block('[{"severity":"nit"}]')}\nThat is all.`)).toEqual({
+      ok: true,
+      counts: { ...zero, nit: 1 },
+    });
+  });
+
   it("reports a missing verdict when there is no json block", () => {
     expect(parseFindings("No findings.")).toEqual({ ok: false, reason: "no-verdict" });
   });
@@ -173,6 +185,10 @@ describe("judgeReview", () => {
 });
 
 describe("REASON_TEXT", () => {
+  it("explains that extra arguments, not only targets, stop a review from counting", () => {
+    expect(REASON_TEXT["targeted-review"]).toContain("extra arguments");
+  });
+
   it("has a sentence for every reason", () => {
     const reasons = [
       "pass", "no-start-note", "dirty-at-start", "dirty-now", "head-moved", "default-branch", "detached-head",

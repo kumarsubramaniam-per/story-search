@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { stateDir, writeJson } from "./state.mjs";
@@ -69,6 +70,28 @@ describe("waive.mjs", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("already has a pass record (review)");
     expect(fs.readFileSync(recordPath(r.dir, head), "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["an unknown kind", (head: string) => ({ kind: "other", commit: head })],
+    ["another commit", () => ({ kind: "review", commit: "0".repeat(40) })],
+    ["a non-object", () => []],
+  ])("replaces an existing record with %s, which the push check would not accept", (_name, make) => {
+    const r = repo();
+    const head = r.run(["rev-parse", "HEAD"]);
+    writeJson(recordPath(r.dir, head), make(head));
+    const result = waive(r.dir, ["sample reason"]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(fs.readFileSync(recordPath(r.dir, head), "utf8"))).toMatchObject({ kind: "waiver", commit: head });
+  });
+
+  it("refuses with a one-line message outside a git repo", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-gate-nogit-"));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const result = waive(dir, ["sample reason"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim().split("\n")).toHaveLength(1);
+    expect(result.stderr).toMatch(/^review gate: /);
   });
 
   it("waives from a worktree into the main repo's records, and the push then goes through", () => {

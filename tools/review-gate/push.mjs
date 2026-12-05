@@ -16,19 +16,23 @@ export function parsePushLines(stdin) {
     });
 }
 
+// A pass record counts only for the commit it names, and only as a passing review or the owner's waiver.
+export function isValidRecord(record, commit) {
+  return (
+    record !== null &&
+    typeof record === "object" &&
+    (record.kind === "review" || record.kind === "waiver") &&
+    record.commit === commit
+  );
+}
+
 // Only the tip of each pushed ref needs a pass record: the review covers the whole branch below it.
 export function checkPush(refs, { resolveCommit, readRecord }) {
   const missing = [];
   for (const { localRef, localSha } of refs) {
     if (ZERO.test(localSha)) continue; // a deletion pushes no code
     const commit = resolveCommit(localSha); // an annotated tag resolves to the commit it points to
-    const record = readRecord(commit);
-    const valid =
-      record !== null &&
-      typeof record === "object" &&
-      (record.kind === "review" || record.kind === "waiver") &&
-      record.commit === commit;
-    if (!valid) missing.push({ commit, localRef });
+    if (!isValidRecord(readRecord(commit), commit)) missing.push({ commit, localRef });
   }
   return { allowed: missing.length === 0, missing };
 }
