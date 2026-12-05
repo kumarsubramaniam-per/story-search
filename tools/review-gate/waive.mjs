@@ -24,17 +24,21 @@ try {
 const { head, branch, clean } = state;
 if (!clean) fail("commit or stash your changes first; a waiver covers one committed state");
 
-const dir = stateDir(cwd);
-const file = path.join(dir, "passed", `${head}.json`);
-const existing = readJson(file);
-// Only a record the push check accepts makes a waiver unnecessary; anything else is replaced.
-if (isValidRecord(existing, head)) {
-  process.stdout.write(
-    `review gate: ${head.slice(0, 7)} already has a pass record (${existing.kind}); nothing to waive\n`,
-  );
-  process.exit(0);
-}
+try {
+  const dir = stateDir(cwd);
+  const file = path.join(dir, "passed", `${head}.json`);
+  const existing = readJson(file);
+  // Only a record the push check accepts makes a waiver unnecessary; anything else is replaced.
+  if (isValidRecord(existing, head)) {
+    process.stdout.write(
+      `review gate: ${head.slice(0, 7)} already has a pass record (${existing.kind}); nothing to waive\n`,
+    );
+    process.exit(0);
+  }
 
-writeJson(file, { kind: "waiver", commit: head, branch, reason, waivedAt: new Date().toISOString() });
-appendLog(dir, { event: "waiver", commit: head, branch, reason });
-process.stdout.write(`review gate: waived ${head.slice(0, 7)} on ${branch ?? "a detached HEAD"}\n`);
+  writeJson(file, { kind: "waiver", commit: head, branch, reason, waivedAt: new Date().toISOString() });
+  appendLog(dir, { event: "waiver", commit: head, branch, reason });
+  process.stdout.write(`review gate: waived ${head.slice(0, 7)} on ${branch ?? "a detached HEAD"}\n`);
+} catch (error) {
+  fail(`could not record the waiver (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
+}

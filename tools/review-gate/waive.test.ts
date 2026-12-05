@@ -94,6 +94,16 @@ describe("waive.mjs", () => {
     expect(result.stderr).toMatch(/^review gate: /);
   });
 
+  it("refuses with a one-line message when the record cannot be written", () => {
+    const r = repo();
+    fs.mkdirSync(stateDir(r.dir), { recursive: true });
+    fs.writeFileSync(path.join(stateDir(r.dir), "passed"), "not a folder");
+    const result = waive(r.dir, ["sample reason"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim().split("\n")).toHaveLength(1);
+    expect(result.stderr).toMatch(/^review gate: /);
+  });
+
   it("waives from a worktree into the main repo's records, and the push then goes through", () => {
     const r = repo();
     const remote = makeBareRemote();

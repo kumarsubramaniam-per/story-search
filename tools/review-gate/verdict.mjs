@@ -33,8 +33,10 @@ export function parseFindings(message) {
   if (openings.length === 0) return { ok: false, reason: "no-verdict" };
   const last = openings[openings.length - 1];
   const bodyStart = last.index + last[0].length;
-  const bodyEnd = message.indexOf("```", bodyStart);
-  if (bodyEnd === -1) return { ok: false, reason: "bad-verdict" };
+  // The closing fence starts a line, so three backticks quoted inside a finding's text do not end the block.
+  const close = /(^|\n)```[ \t]*(\r?\n|$)/.exec(message.slice(bodyStart));
+  if (!close) return { ok: false, reason: "bad-verdict" };
+  const bodyEnd = bodyStart + close.index;
   let findings;
   try {
     findings = JSON.parse(message.slice(bodyStart, bodyEnd));

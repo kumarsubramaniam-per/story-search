@@ -21,7 +21,9 @@ export function snapshot(cwd) {
     branch = null; // detached HEAD: symbolic-ref exits non-zero
   }
   // Untracked files count: a review of a tree with stray files did not review exactly the commit.
-  const clean = git(cwd, ["status", "--porcelain"]) === "";
+  // --no-optional-locks: plain `git status` may rewrite the index under index.lock, which would make a commit running
+  // at the same moment fail. This hook runs for every agent, so it must never take that lock.
+  const clean = git(cwd, ["--no-optional-locks", "status", "--porcelain"]) === "";
   return { head, branch, clean };
 }
 
@@ -34,7 +36,8 @@ export function defaultBranch(cwd) {
 }
 
 export function stateDir(cwd) {
-  return path.join(git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "review-gate");
+  // Resolved here rather than with --path-format=absolute, which needs git 2.31 or newer.
+  return path.join(path.resolve(cwd, git(cwd, ["rev-parse", "--git-common-dir"])), "review-gate");
 }
 
 export function readJson(file) {

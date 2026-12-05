@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { appendLog, defaultBranch, pruneStartNotes, readJson, snapshot, stateDir, writeJson } from "./state.mjs"; // types from state.d.mts
@@ -32,6 +34,38 @@ describe("snapshot", () => {
     const r = repo();
     r.run(["checkout", "-q", "--detach"]);
     expect(snapshot(r.dir).branch).toBeNull();
+  });
+
+  it("does not rewrite git's index, so it never takes the index lock", () => {
+    const r = repo();
+    const index = path.join(r.dir, ".git", "index");
+    const past = new Date(Date.now() - 3600 * 1000);
+    fs.utimesSync(index, past, past);
+    const tracked = path.join(r.dir, "file-1.txt");
+    fs.utimesSync(tracked, new Date(), new Date()); // stat change only: plain `git status` would refresh the index
+    snapshot(r.dir);
+    expect(fs.statSync(index).mtimeMs).toBeLessThan(Date.now() - 60 * 1000); // still the old time: not rewritten
+  });
+});
+
+describe("stateDir on a git without --path-format", () => {
+  it("still finds the state folder", () => {
+    const r = repo();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "review-gate-bin-"));
+    cleanups.push(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\ncase "$*" in *--path-format*) echo "unknown option" >&2; exit 129;; esac\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath}`;
+    try {
+      expect(realpath(path.dirname(stateDir(r.dir)))).toBe(realpath(path.join(r.dir, ".git")));
+    } finally {
+      process.env.PATH = savedPath;
+    }
   });
 });
 

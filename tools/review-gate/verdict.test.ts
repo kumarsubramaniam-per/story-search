@@ -35,6 +35,11 @@ describe("parseFindings", () => {
     expect(parseFindings(message)).toEqual({ ok: false, reason: "bad-verdict" });
   });
 
+  it("reads a verdict whose finding text contains three backticks", () => {
+    const json = JSON.stringify([{ severity: "nit", summary: "match a fence such as /\\n```/ at a line start" }]);
+    expect(parseFindings(reviewMessage(json))).toEqual({ ok: true, counts: { ...zero, nit: 1 } });
+  });
+
   it("reads the verdict when plain text follows it", () => {
     expect(parseFindings(`${block('[{"severity":"nit"}]')}\nThat is all.`)).toEqual({
       ok: true,

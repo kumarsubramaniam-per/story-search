@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { checkPush, lastNoPassReason, parsePushLines } from "./push.mjs";
-import { appendLog, git, readJson, stateDir } from "./state.mjs";
+import { appendLog, defaultBranch, git, readJson, stateDir } from "./state.mjs";
 import { REASON_TEXT } from "./verdict.mjs";
 
 const cwd = process.cwd();
@@ -29,6 +29,7 @@ try {
       return commit;
     },
     readRecord: (commit) => readJson(path.join(dir, "passed", `${commit}.json`)),
+    defaultBranch: defaultBranch(cwd),
   });
   logQuietly(dir, {
     event: "push",
@@ -45,7 +46,11 @@ try {
       // No log yet.
     }
     const lines = ["review gate: push refused."];
-    for (const { commit, localRef } of result.missing) {
+    for (const { commit, localRef, reason: whyMissing } of result.missing) {
+      if (whyMissing === "default-branch") {
+        lines.push(`  ${commit.slice(0, 7)} (${localRef}): pushing to the default branch needs the owner's waiver`);
+        continue;
+      }
       const reason = lastNoPassReason(logText, commit);
       const why = reason && REASON_TEXT[reason] ? `; last review: ${REASON_TEXT[reason]}` : "";
       lines.push(`  ${commit.slice(0, 7)} (${localRef}): no pass record${why}`);

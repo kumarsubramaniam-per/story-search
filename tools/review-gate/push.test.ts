@@ -20,6 +20,7 @@ const ref = (localSha: string, localRef = "refs/heads/feature", remoteSha = ZERO
 const deps = (records: Record<string, unknown>) => ({
   resolveCommit: (sha: string) => sha,
   readRecord: (commit: string) => records[commit] ?? null,
+  defaultBranch: "main",
 });
 
 describe("parsePushLines", () => {
@@ -51,7 +52,7 @@ describe("checkPush", () => {
   it("refuses a commit without a record and lists it", () => {
     expect(checkPush([ref(A)], deps({}))).toEqual({
       allowed: false,
-      missing: [{ commit: A, localRef: "refs/heads/feature" }],
+      missing: [{ commit: A, localRef: "refs/heads/feature", reason: "no-record" }],
     });
   });
 
@@ -73,7 +74,23 @@ describe("checkPush", () => {
 
   it("refuses when one of several refs lacks a record, naming only that one", () => {
     const result = checkPush([ref(A), ref(B, "refs/heads/other")], deps({ [A]: { kind: "review", commit: A } }));
-    expect(result).toEqual({ allowed: false, missing: [{ commit: B, localRef: "refs/heads/other" }] });
+    expect(result).toEqual({
+      allowed: false,
+      missing: [{ commit: B, localRef: "refs/heads/other", reason: "no-record" }],
+    });
+  });
+
+  it("refuses a reviewed commit pushed to the default branch without a waiver", () => {
+    const toMain = { ...ref(A, "refs/heads/feature"), remoteRef: "refs/heads/main" };
+    expect(checkPush([toMain], deps({ [A]: { kind: "review", commit: A } }))).toEqual({
+      allowed: false,
+      missing: [{ commit: A, localRef: "refs/heads/feature", reason: "default-branch" }],
+    });
+  });
+
+  it("allows a waived commit to the default branch", () => {
+    const toMain = { ...ref(A, "refs/heads/feature"), remoteRef: "refs/heads/main" };
+    expect(checkPush([toMain], deps({ [A]: { kind: "waiver", commit: A } })).allowed).toBe(true);
   });
 
   it("checks the commit a tag points to", () => {
@@ -81,6 +98,7 @@ describe("checkPush", () => {
     const result = checkPush([ref(tagObject, "refs/tags/v1")], {
       resolveCommit: (sha: string) => (sha === tagObject ? A : sha),
       readRecord: (commit: string) => (commit === A ? { kind: "review", commit: A } : null),
+      defaultBranch: "main",
     });
     expect(result.allowed).toBe(true);
   });
@@ -178,6 +196,24 @@ describe("the pre-push hook", () => {
     fs.rmSync(path.join(stateDir(r.dir), "passed"), { recursive: true });
     expect(push(r.dir, [":feature"]).status).toBe(0);
   });
+
+  it("refuses pushing a reviewed commit straight to main and says a waiver is needed", () => {
+    const r = setup();
+    record(r.dir, head(r));
+    const result = push(r.dir, ["feature:main"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("the default branch needs the owner's waiver");
+  });
+
+  it.skipIf(fs.existsSync("/usr/bin/node") || fs.existsSync("/bin/node"))(
+    "says node is missing when the hook cannot find it",
+    () => {
+      const r = setup();
+      const result = push(r.dir, ["feature"], { PATH: "/usr/bin:/bin" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("review gate: node not found on PATH");
+    },
+  );
 
   it("accepts a record written from a worktree for a push from the main tree", () => {
     const r = setup();
