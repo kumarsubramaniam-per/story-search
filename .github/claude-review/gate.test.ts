@@ -44,10 +44,16 @@ describe("judge", () => {
     ]);
   });
 
-  it("still fails, with placeholders, on issues with missing or odd fields", () => {
-    const result = judge(JSON.stringify({ issues: [{}, null, { file: ["x"], description: 7 }] }));
+  it("still fails, with a placeholder, on issues with missing or odd fields", () => {
+    const result = judge(JSON.stringify({ issues: [{}, null, { file: ["x"], line: 3, description: 7 }] }));
     expect(result.pass).toBe(false);
-    expect(result.lines.slice(1)).toEqual(["::error::(no file): (no description)", "::error::(no file): (no description)", "::error::(no file): 7"]);
+    expect(result.lines.slice(1)).toEqual(["::error::(no description)", "::error::(no description)", "::error::7"]);
+  });
+
+  it("prints an issue about the whole pull request without a file", () => {
+    const result = judge(JSON.stringify({ issues: [{ description: "New logic without tests", reason: "CLAUDE.md adherence" }] }));
+    expect(result.pass).toBe(false);
+    expect(result.lines[1]).toBe("::error::New logic without tests (CLAUDE.md adherence)");
   });
 });
 
@@ -118,6 +124,28 @@ describe("review.md", () => {
   it("validates the issues of all four review agents, so CLAUDE.md issues reach the verdict", () => {
     expect(prompt).toContain("4. For each issue found in the previous step by any of the four agents");
     expect(prompt).not.toMatch(/issue found in the previous step by agents 3 and 4/);
+  });
+
+  it("posts issues about the whole pull request as a comment, since they have no place for an inline one", () => {
+    expect(prompt).toMatch(/An issue about the pull request as a whole[^\n]*Post all such issues together in one comment using `gh pr comment`/);
+  });
+
+  it("has the whole-PR comment write the denied flags in words, since the deny rules also match the comment's text", () => {
+    const step8 = prompt.slice(prompt.indexOf("An issue about the pull request as a whole"));
+    const paragraph = step8.slice(0, step8.indexOf("\n"));
+    // Every flag the workflow's deny rules block, read from the workflow so a new rule needs matching wording here.
+    const denied = read(".github/workflows/claude-code-review.yml").match(/--disallowedTools "([^"]*)"/)![1];
+    const flags = new Set([...denied.matchAll(/(--[a-z-]+|-F)\*/g)].map((m) => m[1]));
+    expect([...flags].sort()).toEqual(["--body-file", "--delete-last", "--edit-last", "-F"].sort());
+    for (const flag of flags) expect(paragraph).toContain(`\`${flag}\``);
+    expect(paragraph).toContain("describe such flags in words");
+  });
+
+  it("retries a denied whole-PR comment once, then skips it, so a repeated denial cannot run the job into its timeout", () => {
+    const step8 = prompt.slice(prompt.indexOf("An issue about the pull request as a whole"));
+    const paragraph = step8.slice(0, step8.indexOf("\n"));
+    expect(paragraph).toContain("rephrase the comment and post it once more; if that is also denied, skip the comment and go on to the verdict (step 9)");
+    expect(paragraph).not.toMatch(/do not give up/i);
   });
 
   it("ends with the structured verdict and keeps the plugin's attribution", () => {
