@@ -13,6 +13,10 @@ Everything runs locally on a Mac. Your documents stay outside this repo.
 
 *The web page, shown with made-up sample stories: an Ask answer using hybrid search (each source shows its RRF score and its rank in each search), and a keyword search with BM25 scores.*
 
+![A 50-second walkthrough: the stack, ingesting stories into Milvus and Elasticsearch, the eval, starting the servers, then the web page. The terminal output is a sample.](docs/demo.gif)
+
+*A 50-second walkthrough, with made-up sample stories. The terminal output is a sample, not a real run.*
+
 ## Docs
 
 | File | What it covers |
